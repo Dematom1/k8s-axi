@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.6](https://github.com/Dematom1/k8s-axi/compare/k8s-axi-v0.1.5...k8s-axi-v0.1.6) (2026-12-20)
+
+
+### Features
+
+* **actions:** add guarded Kubernetes exec ([#24](https://github.com/Dematom1/k8s-axi/issues/24)) ([ead9e1c](https://github.com/Dematom1/k8s-axi/commit/ead9e1c6423f80dce40ac18350400c09f1446fda))
+
 ## [0.1.5](https://github.com/Dematom1/k8s-axi/compare/k8s-axi-v0.1.4...k8s-axi-v0.1.5) (2026-11-23)
 
 
