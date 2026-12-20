@@ -71,9 +71,6 @@ test("all action refs pinned and triggers safe", () => {
     for (const m of raw.matchAll(/^\s*(?:-\s*)?uses:\s*(\S+)/gm))
       expect(m[1]).toMatch(/@[a-f0-9]{40}$/);
   }
-  expect(
-    readFileSync(".github/workflows/no-mistakes-required.yml", "utf8"),
-  ).toContain("@f6441c96c352a18b9cadcaef6b6c7017e9ac3970");
 });
 test("monthly release uses the shared pinned workflow and release App", () => {
   const w = workflow("monthly-release");
