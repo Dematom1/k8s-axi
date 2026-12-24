@@ -164,7 +164,8 @@ kubectl wait -n fixtures --for=jsonpath='{.status.containerStatuses[0].restartCo
 kubectl wait -n fixtures --for=jsonpath='{.status.conditions[?(@.type=="Progressing")].reason}'=ProgressDeadlineExceeded deployment/broken --timeout=300s
 kubectl rollout status statefulset/ledger -n fixtures --timeout=300s
 kubectl rollout status daemonset/agent -n fixtures --timeout=300s
-kubectl wait -n fixtures --for=jsonpath='{.status.containerStatuses[0].restartCount}'=1 pod/ledger-crash-0 --timeout=300s
+kubectl wait -n fixtures --for=jsonpath='{.status.containerStatuses[0].restartCount}'=2 pod/ledger-crash-0 --timeout=300s
+kubectl wait -n fixtures --for=jsonpath='{.status.containerStatuses[0].restartCount}'=2 pod -l app=agent-crash --timeout=300s
 # The cron schedule fires on the next minute boundary, then the failing job exhausts its zero retries.
 i=0
 until [ -n "$(kubectl get cronjob/cron-fail -n fixtures -o jsonpath='{.status.lastScheduleTime}')" ] && [ -n "$(kubectl get cronjob/cron-ok -n fixtures -o jsonpath='{.status.lastSuccessfulTime}')" ] && [ "$(kubectl get jobs -n fixtures -o jsonpath='{range .items[*]}{.metadata.ownerReferences[0].name}{" "}{.status.failed}{"\n"}{end}' | grep -c '^cron-fail 1$')" -ge 1 ]; do

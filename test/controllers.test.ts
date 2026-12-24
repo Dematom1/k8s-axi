@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { workloadRow } from "../src/model/workloads.js";
+import { workloadRow, isCrashLooping } from "../src/model/workloads.js";
 import { cli } from "./helpers.js";
 import { lab, targetRules } from "./lab.js";
 
@@ -245,6 +245,35 @@ test("statefulset view surfaces crash-looping pods owned by it only", () => {
   } finally {
     environment.clean();
   }
+});
+
+test("a crash loop caught between restarts still counts", () => {
+  const pod = {
+    status: {
+      containerStatuses: [
+        {
+          ready: false,
+          restartCount: 3,
+          state: { terminated: { reason: "Error", exitCode: 3 } },
+          lastState: { terminated: { reason: "Error", exitCode: 3 } },
+        },
+      ],
+    },
+  };
+  expect(isCrashLooping(pod)).toBe(true);
+  expect(
+    isCrashLooping({
+      status: {
+        containerStatuses: [
+          {
+            ready: false,
+            restartCount: 1,
+            lastState: { terminated: { exitCode: 3 } },
+          },
+        ],
+      },
+    }),
+  ).toBe(false);
 });
 
 test("daemonset view surfaces crash-looping pods", () => {

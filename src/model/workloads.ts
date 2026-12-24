@@ -263,6 +263,18 @@ function ownedBy(raw: Obj, kind: string, owner: Obj): boolean {
       (uid === "" || text(ref.uid) === "" || ref.uid === uid),
   );
 }
+// A crash loop alternates between waiting in CrashLoopBackOff and a terminated
+// "Error" state, so a single read can catch either: count both.
+export function isCrashLooping(pod: Obj): boolean {
+  return objects(object(pod.status).containerStatuses).some(
+    (c) =>
+      object(object(c.state).waiting).reason === "CrashLoopBackOff" ||
+      (c.ready !== true &&
+        number(c.restartCount) >= 2 &&
+        number(object(object(c.lastState).terminated).exitCode) !== 0 &&
+        Object.keys(object(object(c.lastState).terminated)).length > 0),
+  );
+}
 export function podSummary(
   pods: Obj[],
   full: boolean,
@@ -274,8 +286,7 @@ export function podSummary(
   const shown = full ? rows : rows.slice(0, POD_LIMIT);
   return {
     pods: `${rows.filter((r) => r.problem).length} problem of ${rows.length}`,
-    crashLooping: rows.filter((r) => r.cells.status === "CrashLoopBackOff")
-      .length,
+    crashLooping: pods.filter(isCrashLooping).length,
     podList: shown.map((r) => ({
       pod: r.cells.pod,
       ready: r.cells.ready,
