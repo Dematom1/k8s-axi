@@ -164,13 +164,26 @@ kubectl wait -n fixtures --for=jsonpath='{.status.containerStatuses[0].restartCo
 kubectl wait -n fixtures --for=jsonpath='{.status.conditions[?(@.type=="Progressing")].reason}'=ProgressDeadlineExceeded deployment/broken --timeout=300s
 kubectl rollout status statefulset/ledger -n fixtures --timeout=300s
 kubectl rollout status daemonset/agent -n fixtures --timeout=300s
-kubectl wait -n fixtures --for=jsonpath='{.status.containerStatuses[0].restartCount}'=2 pod/ledger-crash-0 --timeout=300s
-kubectl wait -n fixtures --for=jsonpath='{.status.containerStatuses[0].restartCount}'=2 pod -l app=agent-crash --timeout=300s
+# Restart counts keep growing, so wait for at least 2 rather than exactly 2.
+i=0
+until [ "$(kubectl get pod/ledger-crash-0 -n fixtures -o jsonpath='{.status.containerStatuses[0].restartCount}' 2>/dev/null || true)" -ge 2 ] 2>/dev/null && [ "$(kubectl get pod -l app=agent-crash -n fixtures -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}' 2>/dev/null || true)" -ge 2 ] 2>/dev/null; do
+  i=$((i + 1))
+  [ "$i" -le 100 ] || { echo 'crash-looping pods did not restart twice in time' >&2; exit 1; }
+  sleep 3
+done
 # The cron schedule fires on the next minute boundary, then the failing job exhausts its zero retries.
 i=0
 until [ -n "$(kubectl get cronjob/cron-fail -n fixtures -o jsonpath='{.status.lastScheduleTime}')" ] && [ -n "$(kubectl get cronjob/cron-ok -n fixtures -o jsonpath='{.status.lastSuccessfulTime}')" ] && [ "$(kubectl get jobs -n fixtures -o jsonpath='{range .items[*]}{.metadata.ownerReferences[0].name}{" "}{.status.failed}{"\n"}{end}' | grep -c '^cron-fail 1$')" -ge 1 ]; do
   i=$((i + 1))
   [ "$i" -le 90 ] || { echo 'cronjobs did not run in time' >&2; exit 1; }
+  sleep 3
+done
+# Move both schedules away so no new job starts while the live tests read status.active.
+for cj in cron-fail cron-ok; do kubectl patch "cronjob/$cj" -n fixtures --type=merge -p '{"spec":{"schedule":"0 0 1 1 *"}}'; done
+i=0
+until [ -z "$(kubectl get cronjob/cron-fail -n fixtures -o jsonpath='{.status.active[*].name}')" ] && [ -z "$(kubectl get cronjob/cron-ok -n fixtures -o jsonpath='{.status.active[*].name}')" ]; do
+  i=$((i + 1))
+  [ "$i" -le 60 ] || { echo 'cronjob runs did not finish in time' >&2; exit 1; }
   sleep 3
 done
 cd "$root"

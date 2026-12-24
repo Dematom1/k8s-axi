@@ -266,14 +266,23 @@ function ownedBy(raw: Obj, kind: string, owner: Obj): boolean {
 // A crash loop alternates between waiting in CrashLoopBackOff and a terminated
 // "Error" state, so a single read can catch either: count both.
 export function isCrashLooping(pod: Obj): boolean {
-  return objects(object(pod.status).containerStatuses).some(
-    (c) =>
+  const status = object(pod.status);
+  if (status.phase === "Succeeded") return false;
+  return [
+    ...objects(status.initContainerStatuses),
+    ...objects(status.containerStatuses),
+  ].some((c) => {
+    const current = object(object(c.state).terminated);
+    if (Object.keys(current).length > 0 && number(current.exitCode) === 0)
+      return false;
+    return (
       object(object(c.state).waiting).reason === "CrashLoopBackOff" ||
       (c.ready !== true &&
         number(c.restartCount) >= 2 &&
         number(object(object(c.lastState).terminated).exitCode) !== 0 &&
-        Object.keys(object(object(c.lastState).terminated)).length > 0),
-  );
+        Object.keys(object(object(c.lastState).terminated)).length > 0)
+    );
+  });
 }
 export function podSummary(
   pods: Obj[],
@@ -316,12 +325,7 @@ export function controllerDetail(
     const jobRows = jobs
       .map((j) => workloadRow(j, "jobs", false, now))
       .sort((a, b) => Number(b.problem) - Number(a.problem));
-    const jobNames = new Set(jobs.map((j) => text(object(j.metadata).name)));
-    const pods = ctx.pods.filter((x) =>
-      objects(object(x.metadata).ownerReferences).some(
-        (ref) => ref.kind === "Job" && jobNames.has(text(ref.name)),
-      ),
-    );
+    const pods = ctx.pods.filter((x) => jobs.some((j) => ownedBy(x, "Job", j)));
     return {
       ...base,
       concurrency: text(spec.concurrencyPolicy, "Allow"),
@@ -333,6 +337,7 @@ export function controllerDetail(
         status: r.cells.status,
         age: r.cells.age,
       })),
+      ...(jobRows.length > POD_LIMIT && !full ? { jobsTruncated: true } : {}),
       ...podSummary(pods, full, now),
     };
   }

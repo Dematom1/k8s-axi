@@ -128,8 +128,8 @@ export async function workloadsCommand(p: Parsed): Promise<string> {
       noun === "daemonsets" ||
       noun === "cronjobs"
     ) {
-      // Pods and Jobs are listed namespace-wide and joined by ownerReferences:
-      // a selector from the object would let a crafted selector widen the read.
+      // Pods and Jobs are joined by ownerReferences so that nothing here trusts
+      // the object's spec.selector to match pods or to build kubectl arguments.
       const [pods, jobs] = await Promise.all([
         readList({ op: "list", resource: "pods", scope: s }, t, d),
         noun === "cronjobs"

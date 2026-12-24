@@ -22,8 +22,6 @@ function run(args: string[]) {
   };
 }
 
-// Intent: SCR-160 part k8a-workload-views - the three controller views read a
-// real cluster and surface crash loops and failed jobs.
 liveTest("statefulset views separate a ready set from a crash loop", () => {
   const healthy = run(["statefulsets", "view", "ledger", "-n", "fixtures"]);
   expect(healthy.status).toBe(0);
@@ -75,12 +73,14 @@ liveTest("cronjob views report the last schedule and failed jobs", () => {
 });
 
 liveTest("limited read-only account can read the controller views", () => {
-  const result = run([
-    "statefulsets",
-    "-n",
-    "fixtures",
-    "--context",
-    "limited",
-  ]);
-  expect(result.status).toBe(0);
+  for (const args of [
+    ["statefulsets"],
+    ["statefulsets", "view", "ledger"],
+    ["daemonsets", "view", "agent"],
+    ["cronjobs", "view", "cron-ok"],
+  ])
+    expect(
+      run([...args, "-n", "fixtures", "--context", "limited"]).status,
+      args.join(" "),
+    ).toBe(0);
 });

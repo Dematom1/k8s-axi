@@ -3,8 +3,6 @@ import { workloadRow, isCrashLooping } from "../src/model/workloads.js";
 import { cli } from "./helpers.js";
 import { lab, targetRules } from "./lab.js";
 
-// Intent: SCR-160 part k8a-workload-views - StatefulSet, DaemonSet and CronJob
-// diagnostics: ready vs desired, update progress, last schedule and failed jobs.
 const now = Date.parse("2026-12-20T12:00:00Z");
 const row = (
   raw: Record<string, unknown>,
@@ -274,6 +272,122 @@ test("a crash loop caught between restarts still counts", () => {
       },
     }),
   ).toBe(false);
+});
+
+test("init-container crash loops count, completed retries do not", () => {
+  expect(
+    isCrashLooping({
+      status: {
+        initContainerStatuses: [
+          { ready: false, state: { waiting: { reason: "CrashLoopBackOff" } } },
+        ],
+      },
+    }),
+  ).toBe(true);
+  expect(
+    isCrashLooping({
+      status: {
+        phase: "Succeeded",
+        containerStatuses: [
+          {
+            ready: false,
+            restartCount: 2,
+            state: { terminated: { reason: "Completed", exitCode: 0 } },
+            lastState: { terminated: { reason: "Error", exitCode: 1 } },
+          },
+        ],
+      },
+    }),
+  ).toBe(false);
+});
+
+test("cronjob pods join through the Job UID, not only its name", () => {
+  const cron = { kind: "CronJob", name: "report", uid: "c1" };
+  const environment = lab([
+    {
+      prefix: ["get", "cronjob.batch", "report"],
+      stdout: JSON.stringify({
+        metadata: { name: "report", namespace: "sandbox", uid: "c1" },
+        spec: {},
+        status: {},
+      }),
+    },
+    {
+      prefix: ["get", "jobs.batch"],
+      stdout: JSON.stringify({
+        items: [
+          {
+            metadata: {
+              name: "report-1",
+              namespace: "sandbox",
+              uid: "j1",
+              ownerReferences: [cron],
+            },
+            status: {},
+          },
+        ],
+      }),
+    },
+    {
+      prefix: ["get", "pods"],
+      stdout: JSON.stringify({
+        items: [
+          crashingPod("report-1-a", {
+            kind: "Job",
+            name: "report-1",
+            uid: "j1",
+          }),
+          crashingPod("report-1-old", {
+            kind: "Job",
+            name: "report-1",
+            uid: "stale",
+          }),
+        ],
+      }),
+    },
+    ...targetRules(),
+  ]);
+  try {
+    const result = cli(["cronjobs", "view", "report"], environment.env);
+    expect(result.data).toMatchObject({ pods: "1 problem of 1" });
+  } finally {
+    environment.clean();
+  }
+});
+
+test("cronjob view flags a truncated job list", () => {
+  const cron = { kind: "CronJob", name: "report", uid: "c1" };
+  const items = Array.from({ length: 21 }, (_, i) => ({
+    metadata: {
+      name: `report-${i}`,
+      namespace: "sandbox",
+      uid: `j${i}`,
+      ownerReferences: [cron],
+    },
+    status: {},
+  }));
+  const environment = lab([
+    {
+      prefix: ["get", "cronjob.batch", "report"],
+      stdout: JSON.stringify({
+        metadata: { name: "report", namespace: "sandbox", uid: "c1" },
+        spec: {},
+        status: {},
+      }),
+    },
+    { prefix: ["get", "jobs.batch"], stdout: JSON.stringify({ items }) },
+    ...targetRules(),
+  ]);
+  try {
+    expect(
+      cli(["cronjobs", "view", "report"], environment.env).data,
+    ).toMatchObject({ jobsTruncated: true });
+    expect(
+      cli(["cronjobs", "view", "report", "--full"], environment.env).data,
+    ).not.toHaveProperty("jobsTruncated");
+  } finally {
+    environment.clean();
+  }
 });
 
 test("daemonset view surfaces crash-looping pods", () => {
