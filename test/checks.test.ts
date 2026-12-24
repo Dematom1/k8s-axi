@@ -4,7 +4,7 @@ import type { Row } from "../src/render.js";
 import { skewWarning } from "../src/skew.js";
 import { cli } from "./helpers.js";
 import { lab, targetRules } from "./lab.js";
-for (let mask = 0; mask < 128; mask++)
+for (let mask = 0; mask < 1 << CHECK_NAMES.length; mask++)
   test(`failure subset ${mask}`, () => {
     const checks: Check<Row[]>[] = CHECK_NAMES.map((name, i) =>
       mask & (1 << i)

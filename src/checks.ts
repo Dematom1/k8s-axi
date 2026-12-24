@@ -11,7 +11,10 @@ export const CHECK_NAMES = [
   "nodes",
   "pods",
   "deployments",
+  "statefulsets",
+  "daemonsets",
   "jobs",
+  "cronjobs",
   "pvcs",
   "services",
   "events",
@@ -41,7 +44,10 @@ export async function runChecks(
     "nodes",
     "pods",
     "deployments.apps",
+    "statefulsets.apps",
+    "daemonsets.apps",
     "jobs.batch",
+    "cronjobs.batch",
     "persistentvolumeclaims",
     "services",
     "endpointslices.discovery.k8s.io",
@@ -101,8 +107,17 @@ export async function runChecks(
     check("deployments", ["deployments.apps"], (r) =>
       (r[0] ?? []).map((x) => workloadRow(x, "deployments", all)),
     ),
+    check("statefulsets", ["statefulsets.apps"], (r) =>
+      (r[0] ?? []).map((x) => workloadRow(x, "statefulsets", all)),
+    ),
+    check("daemonsets", ["daemonsets.apps"], (r) =>
+      (r[0] ?? []).map((x) => workloadRow(x, "daemonsets", all)),
+    ),
     check("jobs", ["jobs.batch"], (r) =>
       (r[0] ?? []).map((x) => workloadRow(x, "jobs", all)),
+    ),
+    check("cronjobs", ["cronjobs.batch"], (r) =>
+      (r[0] ?? []).map((x) => workloadRow(x, "cronjobs", all)),
     ),
     check("pvcs", ["persistentvolumeclaims"], (r) =>
       (r[0] ?? []).map((x) => workloadRow(x, "pvcs", all)),

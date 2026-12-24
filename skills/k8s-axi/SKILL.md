@@ -26,8 +26,14 @@ Carry `--context <name>` and `-n <namespace>` into detail commands. Lists use th
 - pods logs <pod>: bounded logs, redaction is best effort
 - deployments: rollout readiness and conditions
 - deployments view <name>: rollout conditions and recent events
+- statefulsets: ready vs desired, update progress and status
+- statefulsets view <name>: revisions, partition, pod problems (crash loops) and recent events
+- daemonsets: ready vs desired nodes, unavailable and misscheduled pods
+- daemonsets view <name>: update counts, pod problems (crash loops) and recent events
 - jobs: completion, failure and suspension
 - jobs view <name>: completion counts, conditions and recent events
+- cronjobs: schedule, last schedule, last success and failed last run
+- cronjobs view <name>: failed jobs, pod problems and recent events
 - pvcs: claim phase and capacity
 - pvcs view <name>: claim capacity, volume, conditions and recent events
 - services: ready EndpointSlice counts
