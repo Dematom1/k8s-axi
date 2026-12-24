@@ -50,6 +50,7 @@ export function workloadRow(
   noun: WorkloadNoun,
   all = false,
   now = Date.now(),
+  newestJob?: Obj,
 ): Row {
   const m = object(raw.metadata),
     s = object(raw.status),
@@ -148,20 +149,23 @@ export function workloadRow(
       const last = text(s.lastScheduleTime),
         success = text(s.lastSuccessfulTime),
         active = objects(s.active).length,
+        run = latestRunState(newestJob, last),
         failed =
           spec.suspend !== true &&
-          last !== "" &&
-          active === 0 &&
-          (success === "" || Date.parse(success) < Date.parse(last));
+          (run === undefined
+            ? last !== "" &&
+              active === 0 &&
+              (success === "" || Date.parse(success) < Date.parse(last))
+            : run === "failed");
       problem = failed;
       status =
         spec.suspend === true
           ? "Suspended"
           : failed
             ? "LastRunFailed"
-            : active > 0
+            : active > 0 || run === "running"
               ? "Active"
-              : last === ""
+              : last === "" && run === undefined
                 ? "NeverScheduled"
                 : "Idle";
       cells = {
@@ -263,6 +267,63 @@ function ownedBy(raw: Obj, kind: string, owner: Obj): boolean {
       (uid === "" || text(ref.uid) === "" || ref.uid === uid),
   );
 }
+// lastSuccessfulTime says when some run succeeded, not which one, so with
+// overlapping runs only the newest Job itself tells how the newest run ended.
+// A Job older than lastScheduleTime is not that run: history limits or a TTL
+// already deleted it, and only the CronJob's own times are left to go by.
+function latestRunState(
+  newestJob: Obj | undefined,
+  lastSchedule: string,
+): "failed" | "complete" | "running" | undefined {
+  if (
+    !newestJob ||
+    (lastSchedule !== "" &&
+      Date.parse(text(object(newestJob.metadata).creationTimestamp)) <
+        Date.parse(lastSchedule))
+  )
+    return undefined;
+  const ended = (type: string) =>
+    objects(object(newestJob.status).conditions).some(
+      (c) => c.type === type && c.status === "True",
+    );
+  return ended("Failed")
+    ? "failed"
+    : ended("Complete")
+      ? "complete"
+      : "running";
+}
+export function cronJobRows(
+  cronJobs: Obj[],
+  jobs: Obj[],
+  all = false,
+  now = Date.now(),
+): Row[] {
+  const key = (namespace: unknown, name: unknown) =>
+    `${text(namespace)}/${text(name)}`;
+  const jobsByOwner = new Map<string, Obj[]>();
+  for (const job of jobs) {
+    const meta = object(job.metadata);
+    for (const ref of objects(meta.ownerReferences)) {
+      if (ref.kind !== "CronJob") continue;
+      const owner = key(meta.namespace, ref.name),
+        owned = jobsByOwner.get(owner);
+      if (owned) owned.push(job);
+      else jobsByOwner.set(owner, [job]);
+    }
+  }
+  const created = (job: Obj) =>
+    Date.parse(text(object(job.metadata).creationTimestamp));
+  return cronJobs.map((raw) => {
+    const meta = object(raw.metadata);
+    const newest = (jobsByOwner.get(key(meta.namespace, meta.name)) ?? [])
+      .filter((job) => ownedBy(job, "CronJob", raw))
+      .reduce<Obj | undefined>(
+        (best, job) => (best && created(best) >= created(job) ? best : job),
+        undefined,
+      );
+    return workloadRow(raw, "cronjobs", all, now, newest);
+  });
+}
 // A crash loop alternates between waiting in CrashLoopBackOff and a terminated
 // "Error" state, so a single read can catch either: count both. Only a current
 // nonzero termination counts for the second: lastState stays set for hours
@@ -318,7 +379,10 @@ export function controllerDetail(
     spec = object(raw.spec),
     status = object(raw.status),
     base = {
-      ...workloadRow(raw, noun, false, now).cells,
+      ...(noun === "cronjobs"
+        ? cronJobRows([raw], ctx.jobs, false, now)[0]
+        : workloadRow(raw, noun, false, now)
+      )?.cells,
       namespace: text(meta.namespace),
     };
   if (noun === "cronjobs") {

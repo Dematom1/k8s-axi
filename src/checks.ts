@@ -4,7 +4,7 @@ import type { Target, Scope, Deadline, ListResource } from "./registry.js";
 import type { Row } from "./render.js";
 import { nodeRow } from "./model/nodes.js";
 import { podRow } from "./model/pods.js";
-import { workloadRow } from "./model/workloads.js";
+import { cronJobRows, workloadRow } from "./model/workloads.js";
 import { serviceRows } from "./model/services.js";
 import { eventRows } from "./model/events.js";
 export const CHECK_NAMES = [
@@ -116,8 +116,8 @@ export async function runChecks(
     check("jobs", ["jobs.batch"], (r) =>
       (r[0] ?? []).map((x) => workloadRow(x, "jobs", all)),
     ),
-    check("cronjobs", ["cronjobs.batch"], (r) =>
-      (r[0] ?? []).map((x) => workloadRow(x, "cronjobs", all)),
+    check("cronjobs", ["cronjobs.batch", "jobs.batch"], (r) =>
+      cronJobRows(r[0] ?? [], r[1] ?? [], all),
     ),
     check("pvcs", ["persistentvolumeclaims"], (r) =>
       (r[0] ?? []).map((x) => workloadRow(x, "pvcs", all)),

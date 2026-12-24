@@ -1,5 +1,9 @@
 import { expect, test } from "vitest";
-import { workloadRow, isCrashLooping } from "../src/model/workloads.js";
+import {
+  cronJobRows,
+  workloadRow,
+  isCrashLooping,
+} from "../src/model/workloads.js";
 import { cli } from "./helpers.js";
 import { lab, targetRules } from "./lab.js";
 
@@ -175,6 +179,129 @@ test.each([
 ])("cronjob %s", (_name, raw, expected) => {
   const r = row(raw, "cronjobs");
   expect({ problem: r.problem, ...r.cells }).toMatchObject(expected);
+});
+
+// Source: a CronJob is classified from its newest owned Job, so an older
+// overlapping run that succeeds later cannot hide a newer failed run.
+const overlapCron = (status: object, spec: object = {}) => ({
+  metadata: { name: "report", namespace: "sandbox", uid: "c1" },
+  spec: { schedule: "0 * * * *", concurrencyPolicy: "Allow", ...spec },
+  status,
+});
+const cronRun = (
+  name: string,
+  creationTimestamp: string,
+  condition?: "Failed" | "Complete",
+  uid = "c1",
+) => ({
+  metadata: {
+    name,
+    namespace: "sandbox",
+    creationTimestamp,
+    ownerReferences: [{ kind: "CronJob", name: "report", uid }],
+  },
+  spec: {},
+  status: {
+    conditions: condition ? [{ type: condition, status: "True" }] : [],
+  },
+});
+const olderSucceededLater = {
+  lastScheduleTime: hourAgo,
+  lastSuccessfulTime: "2026-12-20T11:20:00Z",
+};
+test.each([
+  [
+    "newer run failed, older one succeeded later",
+    olderSucceededLater,
+    [
+      cronRun("report-2", hourAgo, "Failed"),
+      cronRun("report-1", twoHoursAgo, "Complete"),
+    ],
+    { problem: true, status: "LastRunFailed" },
+  ],
+  [
+    "newer run failed, older one still running",
+    { lastScheduleTime: hourAgo, active: [{ name: "report-1" }] },
+    [cronRun("report-1", twoHoursAgo), cronRun("report-2", hourAgo, "Failed")],
+    { problem: true, status: "LastRunFailed", active: 1 },
+  ],
+  [
+    "newer run succeeded, older one failed later",
+    { lastScheduleTime: hourAgo, lastSuccessfulTime: hourAgo },
+    [
+      cronRun("report-1", twoHoursAgo, "Failed"),
+      cronRun("report-2", hourAgo, "Complete"),
+    ],
+    { problem: false, status: "Idle" },
+  ],
+  [
+    "newest Job deleted, so the CronJob's own times decide",
+    { lastScheduleTime: hourAgo, lastSuccessfulTime: twoHoursAgo },
+    [cronRun("report-1", twoHoursAgo, "Complete")],
+    { problem: true, status: "LastRunFailed" },
+  ],
+  [
+    "failed Job of a deleted CronJob with the same name",
+    { lastScheduleTime: hourAgo, lastSuccessfulTime: hourAgo },
+    [cronRun("report-old", "2026-12-20T11:30:00Z", "Failed", "c0")],
+    { problem: false, status: "Idle" },
+  ],
+])("cronjob with Jobs: %s", (_name, status, jobs, expected) => {
+  const [r] = cronJobRows([overlapCron(status)], jobs, false, now);
+  expect({ problem: r?.problem, ...r?.cells }).toMatchObject(expected);
+});
+
+test("list, --problems, view and triage all show the newer failed run", () => {
+  const environment = lab([
+    {
+      prefix: ["get", "cronjob.batch", "report"],
+      stdout: JSON.stringify(overlapCron(olderSucceededLater)),
+    },
+    {
+      prefix: ["get", "cronjobs.batch"],
+      stdout: JSON.stringify({ items: [overlapCron(olderSucceededLater)] }),
+    },
+    {
+      prefix: ["get", "jobs.batch"],
+      stdout: JSON.stringify({
+        items: [
+          cronRun("report-1", twoHoursAgo, "Complete"),
+          cronRun("report-2", hourAgo, "Failed"),
+        ],
+      }),
+    },
+    ...targetRules(),
+  ]);
+  try {
+    const failed = { cronjob: "report", status: "LastRunFailed" };
+    expect(cli(["cronjobs"], environment.env).data).toMatchObject({
+      cronjobs: [failed],
+    });
+    expect(
+      cli(["cronjobs", "--problems", "-l", "app=report"], environment.env).data,
+    ).toMatchObject({ cronjobs: [failed] });
+    expect(
+      environment
+        .calls()
+        .filter((call) => call.args[1] === "jobs.batch")
+        .flatMap((call) => call.args)
+        .filter((arg: string) => arg.startsWith("--selector")),
+    ).toEqual([]);
+    expect(
+      cli(["cronjobs", "view", "report"], environment.env).data,
+    ).toMatchObject(failed);
+    const { problems } = cli(["triage"], environment.env).data as {
+      problems: object[];
+    };
+    expect(problems).toContainEqual(
+      expect.objectContaining({
+        object: "cronjobs/sandbox/report",
+        status: "LastRunFailed",
+      }),
+    );
+  } finally {
+    environment.clean();
+  }
 });
 
 const crashingPod = (name: string, owner: object) => ({

@@ -18,7 +18,7 @@ export const COMMAND_LINES = [
   "daemonsets view <name>: scheduling and availability counts, owned pod problems (crash loops) and recent events",
   "jobs: completion, failure and suspension",
   "jobs view <name>: completion counts, conditions and recent events",
-  "cronjobs: schedule, last schedule and failed last run; show last success with --fields cronjob,last-success. Status uses the CronJob's own times, so overlapping runs (concurrencyPolicy Allow) can hide a newer failed run: also run jobs --problems",
+  "cronjobs: schedule, last schedule and failed last run; show last success with --fields cronjob,last-success. Status comes from the newest Job it owns, or from the CronJob's own times once that Job is deleted",
   "cronjobs view <name>: failed jobs, pod problems and recent events",
   "pvcs: claim phase and capacity",
   "pvcs view <name>: claim capacity, volume, conditions and recent events",

@@ -186,6 +186,22 @@ until [ -z "$(kubectl get cronjob/cron-fail -n fixtures -o jsonpath='{.status.ac
   [ "$i" -le 60 ] || { echo 'cronjob runs did not finish in time' >&2; exit 1; }
   sleep 3
 done
+# cron-overlap is ready once an older run has succeeded after the newest one failed.
+# Both must be read together, before the next even minute starts a newer run.
+i=0
+until kubectl get cronjobs,jobs -n fixtures -o json | node -e '
+  const { items } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+  const cron = items.find((x) => x.kind === "CronJob" && x.metadata.name === "cron-overlap");
+  const newest = items
+    .filter((x) => x.kind === "Job" && x.metadata.ownerReferences?.[0]?.uid === cron.metadata.uid)
+    .sort((a, b) => b.metadata.creationTimestamp.localeCompare(a.metadata.creationTimestamp))[0];
+  const failed = newest?.status.conditions?.some((c) => c.type === "Failed" && c.status === "True");
+  process.exit(failed && !cron.status.active?.length && cron.status.lastSuccessfulTime > cron.status.lastScheduleTime ? 0 : 1);'; do
+  i=$((i + 1))
+  [ "$i" -le 100 ] || { echo 'cron-overlap runs did not finish out of order in time' >&2; exit 1; }
+  sleep 3
+done
+kubectl patch cronjob/cron-overlap -n fixtures --type=merge -p '{"spec":{"schedule":"0 0 1 1 *"}}'
 cd "$root"
 npm run build
 archive=$(npm pack --silent --pack-destination "$lab/tmp")
