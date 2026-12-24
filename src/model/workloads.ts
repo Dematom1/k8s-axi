@@ -264,7 +264,9 @@ function ownedBy(raw: Obj, kind: string, owner: Obj): boolean {
   );
 }
 // A crash loop alternates between waiting in CrashLoopBackOff and a terminated
-// "Error" state, so a single read can catch either: count both.
+// "Error" state, so a single read can catch either: count both. Only a current
+// nonzero termination counts for the second: lastState stays set for hours
+// after a container recovers, so it cannot tell a loop from a readiness failure.
 export function isCrashLooping(pod: Obj): boolean {
   const status = object(pod.status);
   if (status.phase === "Succeeded") return false;
@@ -279,8 +281,7 @@ export function isCrashLooping(pod: Obj): boolean {
       object(object(c.state).waiting).reason === "CrashLoopBackOff" ||
       (c.ready !== true &&
         number(c.restartCount) >= 2 &&
-        number(object(object(c.lastState).terminated).exitCode) !== 0 &&
-        Object.keys(object(object(c.lastState).terminated)).length > 0)
+        Object.keys(current).length > 0)
     );
   });
 }

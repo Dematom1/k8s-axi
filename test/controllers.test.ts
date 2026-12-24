@@ -266,12 +266,39 @@ test("a crash loop caught between restarts still counts", () => {
           {
             ready: false,
             restartCount: 1,
-            lastState: { terminated: { exitCode: 3 } },
+            state: { terminated: { exitCode: 3 } },
           },
         ],
       },
     }),
   ).toBe(false);
+});
+
+test("a container that recovered long ago and now fails readiness is not a crash loop", () => {
+  const status = (state: object) => ({
+    status: {
+      containerStatuses: [
+        {
+          ready: false,
+          restartCount: 3,
+          state,
+          lastState: {
+            terminated: {
+              reason: "Error",
+              exitCode: 1,
+              finishedAt: "2026-12-20T01:00:00Z",
+            },
+          },
+        },
+      ],
+    },
+  });
+  expect(
+    isCrashLooping(status({ running: { startedAt: "2026-12-20T01:00:05Z" } })),
+  ).toBe(false);
+  expect(
+    isCrashLooping(status({ terminated: { reason: "Error", exitCode: 1 } })),
+  ).toBe(true);
 });
 
 test("init-container crash loops count, completed retries do not", () => {
