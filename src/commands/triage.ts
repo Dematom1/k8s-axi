@@ -2,7 +2,13 @@ import type { Parsed } from "../args.js";
 import { usage } from "../errors.js";
 import { deadline } from "../registry.js";
 import { resolveTarget, resolveScope, scopeLabel, scoped } from "../target.js";
-import { runChecks, verdict, complete, type Verdict } from "../checks.js";
+import {
+  runChecks,
+  verdict,
+  complete,
+  CHECK_NAMES,
+  type Verdict,
+} from "../checks.js";
 import { encodeObject } from "../toon.js";
 import { age } from "../model/time.js";
 import { versionWarning } from "../skew.js";
@@ -13,7 +19,7 @@ export function headline(v: Verdict, failed: number, problems: number): string {
     case "problems":
       return `problems - ${problems} problems found`;
     case "partial":
-      return `partial - ${failed} of 7 checks failed; ${problems} problems found so far; cluster health unknown`;
+      return `partial - ${failed} of ${CHECK_NAMES.length} checks failed; ${problems} problems found so far; cluster health unknown`;
     case "unknown":
       return "unknown - all checks failed; cluster health unknown";
     default: {

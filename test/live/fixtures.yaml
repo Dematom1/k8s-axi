@@ -264,3 +264,118 @@ metadata:
 spec:
   selector: { app: echo }
   ports: [{ port: 80, targetPort: http }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: ledger
+  namespace: fixtures
+spec:
+  replicas: 1
+  serviceName: ledger
+  selector:
+    matchLabels: { app: ledger }
+  template:
+    metadata:
+      labels: { app: ledger }
+    spec:
+      containers:
+        - name: app
+          image: busybox:1.36
+          command: ["sh", "-c", "sleep 3600"]
+          readinessProbe:
+            exec: { command: ["true"] }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: ledger-crash
+  namespace: fixtures
+spec:
+  replicas: 1
+  serviceName: ledger-crash
+  selector:
+    matchLabels: { app: ledger-crash }
+  template:
+    metadata:
+      labels: { app: ledger-crash }
+    spec:
+      containers:
+        - name: app
+          image: busybox:1.36
+          command: ["sh", "-c", "exit 3"]
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: agent
+  namespace: fixtures
+spec:
+  selector:
+    matchLabels: { app: agent }
+  template:
+    metadata:
+      labels: { app: agent }
+    spec:
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: app
+          image: busybox:1.36
+          command: ["sh", "-c", "sleep 3600"]
+          readinessProbe:
+            exec: { command: ["true"] }
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: agent-crash
+  namespace: fixtures
+spec:
+  selector:
+    matchLabels: { app: agent-crash }
+  template:
+    metadata:
+      labels: { app: agent-crash }
+    spec:
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: app
+          image: busybox:1.36
+          command: ["sh", "-c", "exit 3"]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cron-ok
+  namespace: fixtures
+spec:
+  schedule: "* * * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: app
+              image: busybox:1.36
+              command: ["sh", "-c", "exit 0"]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cron-fail
+  namespace: fixtures
+spec:
+  schedule: "* * * * *"
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: app
+              image: busybox:1.36
+              command: ["sh", "-c", "exit 3"]

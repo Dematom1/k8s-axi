@@ -60,7 +60,10 @@ export const NOUNS = [
   "namespaces",
   "pods",
   "deployments",
+  "statefulsets",
+  "daemonsets",
   "jobs",
+  "cronjobs",
   "pvcs",
   "services",
   "events",
@@ -75,6 +78,14 @@ export const NOUNS = [
   "diff",
 ] as const;
 export type Noun = (typeof NOUNS)[number];
+const WORKLOAD_SELECTOR_NOUNS: string[] = [
+  "pods",
+  "deployments",
+  "statefulsets",
+  "daemonsets",
+  "jobs",
+  "cronjobs",
+];
 const globalFlags = ["context", "timeout", "help"];
 const listFlags = [
   "namespace",
@@ -154,7 +165,10 @@ export function actionsFor(command: Parsed["command"]): string[] {
           "nodes",
           "namespaces",
           "deployments",
+          "statefulsets",
+          "daemonsets",
           "jobs",
+          "cronjobs",
           "pvcs",
           "services",
           "events",
@@ -224,8 +238,7 @@ export function parseArgs(command: Parsed["command"], args: string[]): Parsed {
             ? []
             : listFlags.filter(
                 (f) =>
-                  f !== "selector" ||
-                  ["pods", "deployments", "jobs"].includes(command),
+                  f !== "selector" || WORKLOAD_SELECTOR_NOUNS.includes(command),
               )),
     ...(command === "events" ? ["warnings", "since", "for"] : []),
     ...(command === "pods" ? ["container", "tail", "since", "previous"] : []),

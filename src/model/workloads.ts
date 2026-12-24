@@ -1,29 +1,55 @@
 import { object, objects, text, number, type Obj } from "../kubectl.js";
 import { age } from "./time.js";
+import { podRow } from "./pods.js";
 import { conditionRows } from "./nodes.js";
 import type { Row, ListSpec } from "../render.js";
-export const workloadSpecs: Record<"deployments" | "jobs" | "pvcs", ListSpec> =
-  {
-    deployments: {
-      noun: "deployments",
-      defaults: ["deployment", "ready", "updated", "status"],
-      fields: ["deployment", "ready", "updated", "status", "age"],
-    },
-    jobs: {
-      noun: "jobs",
-      defaults: ["job", "completions", "status", "age"],
-      fields: ["job", "completions", "status", "age"],
-    },
-    pvcs: {
-      noun: "pvcs",
-      defaults: ["pvc", "status", "capacity", "age"],
-      fields: ["pvc", "status", "capacity", "age"],
-    },
-  };
+export type WorkloadNoun =
+  "deployments" | "statefulsets" | "daemonsets" | "jobs" | "cronjobs" | "pvcs";
+export const workloadSpecs: Record<WorkloadNoun, ListSpec> = {
+  deployments: {
+    noun: "deployments",
+    defaults: ["deployment", "ready", "updated", "status"],
+    fields: ["deployment", "ready", "updated", "status", "age"],
+  },
+  statefulsets: {
+    noun: "statefulsets",
+    defaults: ["statefulset", "ready", "updated", "status"],
+    fields: ["statefulset", "ready", "updated", "status", "age"],
+  },
+  daemonsets: {
+    noun: "daemonsets",
+    defaults: ["daemonset", "ready", "updated", "status"],
+    fields: ["daemonset", "ready", "updated", "status", "age"],
+  },
+  cronjobs: {
+    noun: "cronjobs",
+    defaults: ["cronjob", "schedule", "last-schedule", "status"],
+    fields: [
+      "cronjob",
+      "schedule",
+      "last-schedule",
+      "last-success",
+      "active",
+      "status",
+      "age",
+    ],
+  },
+  jobs: {
+    noun: "jobs",
+    defaults: ["job", "completions", "status", "age"],
+    fields: ["job", "completions", "status", "age"],
+  },
+  pvcs: {
+    noun: "pvcs",
+    defaults: ["pvc", "status", "capacity", "age"],
+    fields: ["pvc", "status", "capacity", "age"],
+  },
+};
 export function workloadRow(
   raw: Obj,
-  noun: keyof typeof workloadSpecs,
+  noun: WorkloadNoun,
   all = false,
+  now = Date.now(),
 ): Row {
   const m = object(raw.metadata),
     s = object(raw.status),
@@ -54,6 +80,98 @@ export function workloadRow(
         updated: `${number(s.updatedReplicas)}/${desired}`,
         status,
         age: age(created),
+      };
+      break;
+    }
+    case "statefulsets": {
+      const desired = number(spec.replicas, 1),
+        ready = number(s.readyReplicas),
+        updated = number(s.updatedReplicas),
+        partition = number(
+          object(object(spec.updateStrategy).rollingUpdate).partition,
+        ),
+        stale = number(s.observedGeneration) < number(m.generation),
+        revisionsDiffer =
+          text(s.updateRevision) !== "" &&
+          text(s.updateRevision) !== text(s.currentRevision);
+      problem = stale || ready < desired;
+      status = stale
+        ? "StaleGeneration"
+        : ready < desired
+          ? `NotReady (${ready}/${desired})`
+          : desired === 0
+            ? "ScaledToZero"
+            : revisionsDiffer &&
+                text(object(spec.updateStrategy).type) !== "OnDelete" &&
+                updated < Math.max(0, desired - partition)
+              ? "Updating"
+              : "Ready";
+      cells = {
+        statefulset: id,
+        ready: `${ready}/${desired}`,
+        updated: `${updated}/${desired}`,
+        status,
+        age: age(created, now),
+      };
+      break;
+    }
+    case "daemonsets": {
+      const desired = number(s.desiredNumberScheduled),
+        ready = number(s.numberReady),
+        updated = number(s.updatedNumberScheduled),
+        unavailable = number(s.numberUnavailable),
+        misscheduled = number(s.numberMisscheduled),
+        stale = number(s.observedGeneration) < number(m.generation);
+      problem = stale || unavailable > 0 || misscheduled > 0 || ready < desired;
+      status = stale
+        ? "StaleGeneration"
+        : unavailable > 0 || ready < desired
+          ? `Unavailable (${Math.max(unavailable, desired - ready)})`
+          : misscheduled > 0
+            ? `Misscheduled (${misscheduled})`
+            : desired === 0
+              ? "NoNodesScheduled"
+              : updated < desired &&
+                  text(object(spec.updateStrategy).type) !== "OnDelete"
+                ? "Updating"
+                : "Ready";
+      cells = {
+        daemonset: id,
+        ready: `${ready}/${desired}`,
+        updated: `${updated}/${desired}`,
+        status,
+        age: age(created, now),
+      };
+      break;
+    }
+    case "cronjobs": {
+      const last = text(s.lastScheduleTime),
+        success = text(s.lastSuccessfulTime),
+        active = objects(s.active).length,
+        failed =
+          spec.suspend !== true &&
+          last !== "" &&
+          active === 0 &&
+          (success === "" || Date.parse(success) < Date.parse(last));
+      problem = failed;
+      status =
+        spec.suspend === true
+          ? "Suspended"
+          : failed
+            ? "LastRunFailed"
+            : active > 0
+              ? "Active"
+              : last === ""
+                ? "NeverScheduled"
+                : "Idle";
+      cells = {
+        cronjob: id,
+        schedule: text(spec.schedule, "unknown"),
+        "last-schedule": last ? `${age(last, now)} ago` : "never",
+        "last-success": success ? `${age(success, now)} ago` : "never",
+        active,
+        status,
+        age: age(created, now),
       };
       break;
     }
@@ -127,5 +245,126 @@ export function deploymentDetail(
     generation: number(object(raw.metadata).generation),
     observed: number(object(raw.status).observedGeneration),
     conditions: conditionRows(object(raw.status).conditions, full),
+  };
+}
+
+const POD_LIMIT = 20;
+export interface WorkloadContext {
+  pods: Obj[];
+  jobs: Obj[];
+}
+function ownedBy(raw: Obj, kind: string, owner: Obj): boolean {
+  const name = text(object(owner.metadata).name),
+    uid = text(object(owner.metadata).uid);
+  return objects(object(raw.metadata).ownerReferences).some(
+    (ref) =>
+      ref.kind === kind &&
+      ref.name === name &&
+      (uid === "" || text(ref.uid) === "" || ref.uid === uid),
+  );
+}
+// A crash loop alternates between waiting in CrashLoopBackOff and a terminated
+// "Error" state, so a single read can catch either: count both. Only a current
+// nonzero termination counts for the second: lastState stays set for hours
+// after a container recovers, so it cannot tell a loop from a readiness failure.
+export function isCrashLooping(pod: Obj): boolean {
+  const status = object(pod.status);
+  if (status.phase === "Succeeded") return false;
+  return [
+    ...objects(status.initContainerStatuses),
+    ...objects(status.containerStatuses),
+  ].some((c) => {
+    const current = object(object(c.state).terminated);
+    if (Object.keys(current).length > 0 && number(current.exitCode) === 0)
+      return false;
+    return (
+      object(object(c.state).waiting).reason === "CrashLoopBackOff" ||
+      (c.ready !== true &&
+        number(c.restartCount) >= 2 &&
+        Object.keys(current).length > 0)
+    );
+  });
+}
+export function podSummary(
+  pods: Obj[],
+  full: boolean,
+  now = Date.now(),
+): Record<string, unknown> {
+  const rows = pods
+    .map((x) => podRow(x, false, now))
+    .sort((a, b) => Number(b.problem) - Number(a.problem));
+  const shown = full ? rows : rows.slice(0, POD_LIMIT);
+  return {
+    pods: `${rows.filter((r) => r.problem).length} problem of ${rows.length}`,
+    crashLooping: pods.filter(isCrashLooping).length,
+    podList: shown.map((r) => ({
+      pod: r.cells.pod,
+      ready: r.cells.ready,
+      status: r.cells.status,
+      restarts: r.cells.restarts,
+      "last-exit": r.cells["last-exit"],
+    })),
+    ...(shown.length < rows.length ? { podsTruncated: true } : {}),
+  };
+}
+export function controllerDetail(
+  raw: Obj,
+  noun: "statefulsets" | "daemonsets" | "cronjobs",
+  ctx: WorkloadContext,
+  full = false,
+  now = Date.now(),
+): Record<string, unknown> {
+  const meta = object(raw.metadata),
+    spec = object(raw.spec),
+    status = object(raw.status),
+    base = {
+      ...workloadRow(raw, noun, false, now).cells,
+      namespace: text(meta.namespace),
+    };
+  if (noun === "cronjobs") {
+    const jobs = ctx.jobs.filter((j) => ownedBy(j, "CronJob", raw));
+    const jobRows = jobs
+      .map((j) => workloadRow(j, "jobs", false, now))
+      .sort((a, b) => Number(b.problem) - Number(a.problem));
+    const pods = ctx.pods.filter((x) => jobs.some((j) => ownedBy(x, "Job", j)));
+    return {
+      ...base,
+      concurrency: text(spec.concurrencyPolicy, "Allow"),
+      suspend: spec.suspend === true,
+      failedJobs: jobRows.filter((r) => r.problem).length,
+      jobs: (full ? jobRows : jobRows.slice(0, POD_LIMIT)).map((r) => ({
+        job: r.cells.job,
+        completions: r.cells.completions,
+        status: r.cells.status,
+        age: r.cells.age,
+      })),
+      ...(jobRows.length > POD_LIMIT && !full ? { jobsTruncated: true } : {}),
+      ...podSummary(pods, full, now),
+    };
+  }
+  const pods = ctx.pods.filter((x) =>
+    ownedBy(x, noun === "statefulsets" ? "StatefulSet" : "DaemonSet", raw),
+  );
+  return {
+    ...base,
+    generation: number(meta.generation),
+    observed: number(status.observedGeneration),
+    strategy: text(object(spec.updateStrategy).type, "RollingUpdate"),
+    ...(noun === "statefulsets"
+      ? {
+          partition: number(
+            object(object(spec.updateStrategy).rollingUpdate).partition,
+          ),
+          currentRevision: text(status.currentRevision),
+          updateRevision: text(status.updateRevision),
+        }
+      : {
+          current: number(status.currentNumberScheduled),
+          available: number(status.numberAvailable),
+          unavailable: number(status.numberUnavailable),
+          misscheduled: number(status.numberMisscheduled),
+        }),
+    conditions: conditionRows(status.conditions, full),
+    ...podSummary(pods, full, now),
   };
 }

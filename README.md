@@ -37,13 +37,14 @@ Node 22.12 or newer, kubectl on PATH, and a named kubeconfig context with read a
 KUBECONFIG passes through unchanged. There is no in-cluster ServiceAccount configuration in v1.
 Client and server minors more than one apart produce an advisory warning on home.
 The tool does not log in or prompt. Credential plugins are run by kubectl and inherit the process deadline.
+Triage and the StatefulSet, DaemonSet, and CronJob views need `get` and `list` on `statefulsets`, `daemonsets`, and `cronjobs`; without them triage reports a partial result. Their `view` commands also read `pods` and `events`, and the CronJob view reads `jobs`; without those the view fails.
 Exec additionally needs `create pods/exec` and `get secrets` for the selected container's referenced Secrets. Deployment targets need deployment reads and pod/ReplicaSet listing.
 
 ## Commands
 
 Run `k8s-axi` for an all-namespace overview or `k8s-axi <command> --help` for flags and examples.
 
-- `triage`: seven checks covering nodes, pods, deployments, jobs, PVCs, service endpoints, and recent warnings.
+- `triage`: ten checks covering nodes, pods, deployments, StatefulSets, DaemonSets, jobs, CronJobs, PVCs, service endpoints, and recent warnings.
 - `ctx`: local context, server, namespace, client version, and context names. No network.
 - `nodes`, `nodes view <node>`: readiness, pressure, version, conditions, taints, and resources.
 - `namespaces`, `namespaces view <name>`: discover namespaces; inspect phase and conditions.
@@ -51,6 +52,9 @@ Run `k8s-axi` for an all-namespace overview or `k8s-axi <command> --help` for fl
 - `pods logs <pod> [-c <container>] [--tail <n>] [--since <duration>] [--previous]`: fetches up to 1 MiB and returns the newest whole lines (default 100, maximum 1000), redacted best-effort. It requests one extra line (up to 1001) to detect omitted logs, then returns at most the requested tail; `--full` lifts only the character preview. Output includes the shown endpoints, whether more lines are available, and an omitted-line count when known. Truncated output includes a continuation hint. Unavailable container logs return `LOGS_UNAVAILABLE` (exit 1) with a hint to inspect the pod or its events.
 - Common kubectl reads are accepted: `get <resource> [name]`, `describe <resource> <name>`, and `logs <pod>` map to these read commands. `rollout status deployment/<name>` checks bounded rollout status without watching; `top` is unsupported. Writes remain refused.
 - `deployments`, `deployments view <name>`: rollout state and conditions.
+- `statefulsets`, `statefulsets view <name>`: ready versus desired replicas, update progress, and a problem status such as `NotReady (2/3)`. `view` adds current and update revisions, partition, update strategy, the owned pods with crash loops counted, and recent events.
+- `daemonsets`, `daemonsets view <name>`: ready versus desired nodes and a problem status such as `Unavailable (1)` or `Misscheduled (1)`. `view` adds scheduling and availability counts, update strategy, the owned pods with crash loops counted, and recent events. Pods of both are matched by owner reference, not by the object's selector.
+- `cronjobs`, `cronjobs view <name>`: schedule, last schedule, active runs, and `LastRunFailed` when the newest run did not succeed. `last-success` is not in the default columns: use `--fields cronjob,last-success` or `view`. `view` lists the CronJob's jobs with failed ones first, plus problem pods of those jobs and recent events. Status comes from the CronJob's own schedule and success times, so with `concurrencyPolicy: Allow` overlapping runs that finish out of order can hide a newer failed run; check `jobs --problems` as well.
 - `jobs`, `pvcs`, `services`: completion, storage phase, and ready EndpointSlice counts. Each supports `view <name>` and named `get` reads.
 - `events [--warnings] [--since 15m] [--for Pod/name]`, `events view <name>`: newest first, timestamp, occurrence count, and message.
 - `secrets`, `secrets view <name>`: metadata and key names only.
@@ -71,7 +75,7 @@ Global flags: `--context <name>`, `--timeout <seconds>` (default 20, range 1 to 
 Namespaced lists default to the kubeconfig namespace, falling back to `default`. Home and triage default to all namespaces.
 Use `-A` for all namespaces or `-n <namespace>` for one. They cannot be combined. A namespace named `all` is not an alias for `-A`.
 Lists accept `--limit` (default 100, maximum 1000), `--fields <a,b>`, and `--problems`.
-Pods, deployments, and jobs also accept `-l <selector>`. The default list schema has at most four columns.
+Pods, deployments, StatefulSets, DaemonSets, jobs, and CronJobs also accept `-l <selector>`. The default list schema has at most four columns.
 `--full` only untruncates allowlisted text. It never adds object fields and changes nothing for Secrets.
 Logs use the limits described above.
 
@@ -171,10 +175,10 @@ rules:
     resources: [pods/log]
     verbs: [get]
   - apiGroups: [apps]
-    resources: [deployments]
+    resources: [deployments, statefulsets, daemonsets]
     verbs: [get, list]
   - apiGroups: [batch]
-    resources: [jobs]
+    resources: [jobs, cronjobs]
     verbs: [get, list]
   - apiGroups: [discovery.k8s.io]
     resources: [endpointslices]
