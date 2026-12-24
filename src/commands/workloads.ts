@@ -12,6 +12,7 @@ import {
 } from "../kubectl.js";
 import { fail } from "../errors.js";
 import {
+  cronJobRows,
   workloadRow,
   workloadSpecs,
   deploymentDetail,
@@ -144,23 +145,27 @@ export async function workloadsCommand(p: Parsed): Promise<string> {
       events: await recentEvents(t, s, d, eventKind[noun], name, p.full),
     });
   }
-  const rows = await scoped(s, t, d, () =>
-    readList(
-      {
-        op: "list",
-        resource: listResource[noun],
-        scope: s,
-        selector: p.selector,
-      },
-      t,
-      d,
-    ),
-  );
-  return renderList(
-    rows.map((x) => workloadRow(x, noun, s.kind === "all")),
-    spec,
-    p,
-    scopeLabel(s),
-    t.context,
-  );
+  const all = s.kind === "all";
+  const rows = await scoped(s, t, d, async () => {
+    // The selector names CronJob labels, which their Jobs need not carry.
+    const [items, jobs] = await Promise.all([
+      readList(
+        {
+          op: "list",
+          resource: listResource[noun],
+          scope: s,
+          selector: p.selector,
+        },
+        t,
+        d,
+      ),
+      noun === "cronjobs"
+        ? readList({ op: "list", resource: "jobs.batch", scope: s }, t, d)
+        : Promise.resolve([]),
+    ]);
+    return noun === "cronjobs"
+      ? cronJobRows(items, jobs, all)
+      : items.map((x) => workloadRow(x, noun, all));
+  });
+  return renderList(rows, spec, p, scopeLabel(s), t.context);
 }

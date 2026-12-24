@@ -72,11 +72,27 @@ liveTest("cronjob views report the last schedule and failed jobs", () => {
   );
 });
 
+// Source: a newer failed run must stay visible when an older overlapping run
+// succeeds after it.
+liveTest(
+  "a newer failed run shows although an older run succeeded later",
+  () => {
+    for (const args of [["cronjobs", "--problems"], ["triage"]])
+      expect(run([...args, "-n", "fixtures"]).stdout, args.join(" ")).toMatch(
+        /\bcron-overlap\b.*LastRunFailed/,
+      );
+    expect(
+      run(["cronjobs", "view", "cron-overlap", "-n", "fixtures"]).data,
+    ).toMatchObject({ active: 0, status: "LastRunFailed" });
+  },
+);
+
 liveTest("limited read-only account can read the controller views", () => {
   for (const args of [
     ["statefulsets"],
     ["statefulsets", "view", "ledger"],
     ["daemonsets", "view", "agent"],
+    ["cronjobs"],
     ["cronjobs", "view", "cron-ok"],
   ])
     expect(

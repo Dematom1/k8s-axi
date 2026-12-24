@@ -379,3 +379,28 @@ spec:
             - name: app
               image: busybox:1.36
               command: ["sh", "-c", "exit 3"]
+---
+# A Job name ends in its scheduled minute. An even minute's run outlives the next
+# schedule and then succeeds; the odd minute's run fails while it is active.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cron-overlap
+  namespace: fixtures
+spec:
+  schedule: "* * * * *"
+  concurrencyPolicy: Allow
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: app
+              image: busybox:1.36
+              command:
+                - sh
+                - -c
+                - "run=${HOSTNAME%-*}; [ $((${run##*-} % 2)) = 1 ] && exit 3; sleep 75"
