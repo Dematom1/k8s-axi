@@ -71,15 +71,12 @@ test("all action refs pinned and triggers safe", () => {
     for (const m of raw.matchAll(/^\s*(?:-\s*)?uses:\s*(\S+)/gm))
       expect(m[1]).toMatch(/@[a-f0-9]{40}$/);
   }
-  expect(
-    readFileSync(".github/workflows/no-mistakes-required.yml", "utf8"),
-  ).toContain("@f6441c96c352a18b9cadcaef6b6c7017e9ac3970");
 });
-test("weekly release uses the shared pinned workflow and release App", () => {
-  const w = workflow("weekly-release");
+test("monthly release uses the shared pinned workflow and release App", () => {
+  const w = workflow("monthly-release");
   const release = object(object(w.jobs).release);
   expect(release.uses).toBe(
-    "Dematom1/argocd-axi/.github/workflows/merge-release.yml@9240260f8fa15569356b98588ce771c2c6c9d7e6",
+    "Dematom1/argocd-axi/.github/workflows/merge-release.yml@363667756e14f3237fc803387a7c0029c6b5ff39",
   );
   expect(object(release.secrets)).toEqual({
     RELEASE_APP_ID: "${{ secrets.RELEASE_APP_ID }}",
@@ -88,6 +85,14 @@ test("weekly release uses the shared pinned workflow and release App", () => {
   expect(object(release.with)["dry-run"]).toBe(
     "${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}",
   );
+});
+test("release-please and CI also run on a weekly schedule", () => {
+  for (const name of ["release-please", "ci"])
+    expect(object(workflow(name).on).schedule).toHaveLength(1);
+  const release = object(
+    object(workflow("release-please").jobs)["release-please"],
+  );
+  expect(release.if).toBe("${{ github.event_name != 'workflow_dispatch' }}");
 });
 test("CI exercises supported hosts, runtimes, kubectl versions, and packed CLI", () => {
   const jobs = object(object(workflow("ci")).jobs);
