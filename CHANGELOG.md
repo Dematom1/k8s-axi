@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.7](https://github.com/Dematom1/k8s-axi/compare/k8s-axi-v0.1.6...k8s-axi-v0.1.7) (2026-12-26)
+
+
+### Features
+
+* **workloads:** StatefulSet, DaemonSet and CronJob diagnostics ([0ca471c](https://github.com/Dematom1/k8s-axi/commit/0ca471cc268f729dd614359f0b7e00f68a1bae63))
+
+
+### Bug Fixes
+
+* **cronjobs:** classify a CronJob from its newest Job ([4246845](https://github.com/Dematom1/k8s-axi/commit/4246845129dfee946f656e6b6598edf772f84eb5))
+* **setup:** write Claude hooks only to the folder in use and clear moved ones ([4bee137](https://github.com/Dematom1/k8s-axi/commit/4bee1378d7803f48c03277018f5820fb83923d06))
+
 ## [0.1.6](https://github.com/Dematom1/k8s-axi/compare/k8s-axi-v0.1.5...k8s-axi-v0.1.6) (2026-12-20)
 
 
