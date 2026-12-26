@@ -1,9 +1,11 @@
 import { test, expect } from "vitest";
 import {
+  cpSync,
   readFileSync,
   writeFileSync,
   mkdirSync,
   chmodSync,
+  realpathSync,
   statSync,
   symlinkSync,
   readdirSync,
@@ -189,6 +191,7 @@ test("the lab sandbox overrides an inherited CLAUDE_CONFIG_DIR", () => {
     l.clean();
   }
 });
+// Intent: setup hooks, status and uninstall with CLAUDE_CONFIG_DIR write only there and leave HOME/.claude absent.
 test("Claude hooks use CLAUDE_CONFIG_DIR settings", () => {
   const l = lab();
   const configDir = join(l.dir, "custom-claude");
@@ -218,9 +221,11 @@ test("Claude hooks use CLAUDE_CONFIG_DIR settings", () => {
         .flatMap((group: { hooks: { command: string }[] }) => group.hooks)
         .filter((hook: { command: string }) => hook.command === managedCommand)
         .length;
-    const defaultSettings = join(l.env.HOME, ".claude/settings.json");
+    const defaultClaudeDir = join(l.env.HOME, ".claude");
+    const defaultSettings = join(defaultClaudeDir, "settings.json");
     expect(count(settings)).toBe(1);
-    expect(count(defaultSettings)).toBe(0);
+    expect(existsSync(defaultSettings)).toBe(false);
+    expect(existsSync(defaultClaudeDir)).toBe(false);
     expect(readFileSync(settings, "utf8")).toContain("echo k8s-axi");
     expect(readFileSync(settings, "utf8")).toContain(
       "/opt/other/k8s-axi-ctx.js",
@@ -230,7 +235,8 @@ test("Claude hooks use CLAUDE_CONFIG_DIR settings", () => {
     );
     expect(cli(["setup", "uninstall"], env).status).toBe(0);
     expect(count(settings)).toBe(0);
-    expect(count(defaultSettings)).toBe(0);
+    expect(existsSync(defaultSettings)).toBe(false);
+    expect(existsSync(defaultClaudeDir)).toBe(false);
     expect(readFileSync(settings, "utf8")).toContain("echo k8s-axi");
     expect(readFileSync(settings, "utf8")).toContain(
       "/opt/other/k8s-axi-ctx.js",
@@ -238,6 +244,133 @@ test("Claude hooks use CLAUDE_CONFIG_DIR settings", () => {
     expect(cli(["setup", "status"], env).stdout).toContain(
       "sessionEnd: absent",
     );
+  } finally {
+    l.clean();
+  }
+});
+// Intent: CLAUDE_CONFIG_DIR leaves an existing HOME/.claude/settings.json byte-for-byte unchanged.
+test("CLAUDE_CONFIG_DIR leaves existing HOME/.claude settings untouched", () => {
+  const l = lab();
+  const configDir = join(l.dir, "custom-claude");
+  const defaultClaudeDir = join(l.env.HOME, ".claude");
+  const defaultSettings = join(defaultClaudeDir, "settings.json");
+  mkdirSync(configDir);
+  mkdirSync(defaultClaudeDir);
+  const original = JSON.stringify(
+    {
+      hooks: {
+        SessionStart: [
+          {
+            hooks: [
+              { type: "command", command: "k8s-axi-ctx" },
+              { type: "command", command: "echo keep-default" },
+            ],
+          },
+        ],
+      },
+    },
+    null,
+    2,
+  );
+  writeFileSync(defaultSettings, original);
+  const env = { ...l.env, CLAUDE_CONFIG_DIR: configDir };
+  try {
+    expect(cli(["setup", "hooks"], env).status).toBe(0);
+    expect(readFileSync(defaultSettings, "utf8")).toBe(original);
+    expect(cli(["setup", "status"], env).status).toBe(0);
+    expect(readFileSync(defaultSettings, "utf8")).toBe(original);
+    expect(cli(["setup", "uninstall"], env).status).toBe(0);
+    expect(readFileSync(defaultSettings, "utf8")).toBe(original);
+  } finally {
+    l.clean();
+  }
+});
+// Intent: moving an install outside node_modules leaves one quoted SessionStart command and cleans stale unquoted entries.
+test("relocating outside node_modules replaces old and unquoted SessionStart hooks", () => {
+  const l = lab();
+  const pkgRoot = resolve(process.env.K8S_AXI_TEST_PACKAGE ?? ".");
+  const nodeModules = existsSync(join(pkgRoot, "node_modules"))
+    ? join(pkgRoot, "node_modules")
+    : resolve(pkgRoot, "..");
+  const copyPackage = (destination: string) => {
+    mkdirSync(destination, { recursive: true });
+    cpSync(join(pkgRoot, "dist"), join(destination, "dist"), {
+      recursive: true,
+    });
+    cpSync(join(pkgRoot, "package.json"), join(destination, "package.json"));
+    symlinkSync(nodeModules, join(destination, "node_modules"));
+    return join(destination, "dist/bin/k8s-axi.js");
+  };
+  const runAt = (bin: string, args: string[]) =>
+    spawnSync(process.execPath, [bin, ...args], {
+      encoding: "utf8",
+      env: { ...process.env, ...l.env },
+      timeout: 10000,
+    });
+  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+  const settings = join(l.env.HOME, ".claude/settings.json");
+  const startCommands = () =>
+    (JSON.parse(readFileSync(settings, "utf8")).hooks?.SessionStart ?? [])
+      .flatMap((group: { hooks: { command: string }[] }) => group.hooks)
+      .map((hook: { command: string }) => hook.command);
+  try {
+    const initialDir = join(l.dir, "prefix/node_modules/k8s-axi");
+    const movedDir = join(l.dir, "relocated ' install");
+    const movedAgainDir = join(l.dir, "relocated 2 ' install");
+    const initialBin = copyPackage(initialDir);
+    const movedBin = copyPackage(movedDir);
+    const movedAgainBin = copyPackage(movedAgainDir);
+
+    expect(runAt(initialBin, ["setup", "hooks"]).status).toBe(0);
+    const move1 = runAt(movedBin, ["setup", "hooks"]);
+    expect(move1.status, move1.stdout).toBe(0);
+    const expected1 = `${quote(process.execPath)} ${quote(realpathSync(join(movedDir, "dist/bin/k8s-axi-ctx.js")))}`;
+    expect(startCommands()).toEqual([expected1]);
+
+    symlinkSync(process.execPath, join(l.env.PATH, "node"));
+    const exec1 = spawnSync("/bin/sh", ["-c", expected1], {
+      cwd: l.dir,
+      env: { ...process.env, ...l.env },
+      input: "{}",
+      encoding: "utf8",
+      timeout: 10000,
+    });
+    expect(exec1.status, exec1.stderr).toBe(0);
+    expect(exec1.stdout).toContain("context");
+    expect(exec1.stdout).not.toContain("healthy");
+
+    const move2 = runAt(movedAgainBin, ["setup", "hooks"]);
+    expect(move2.status, move2.stdout).toBe(0);
+    const expected2 = `${quote(process.execPath)} ${quote(realpathSync(join(movedAgainDir, "dist/bin/k8s-axi-ctx.js")))}`;
+    expect(startCommands()).toEqual([expected2]);
+
+    const polluted = JSON.parse(readFileSync(settings, "utf8"));
+    const staleUnquoted = "/tmp/relocated ' install/dist/bin/k8s-axi-ctx.js";
+    const staleRelocated =
+      "'/old/node' '/missing/old-install/dist/bin/k8s-axi-ctx.js'";
+    const unrelated = [
+      "echo k8s-axi",
+      "/opt/other/k8s-axi-ctx.js",
+      "/bin/echo /tmp/dist/bin/k8s-axi-ctx.js",
+    ];
+    polluted.hooks.SessionStart[0].hooks.unshift(
+      { type: "command", command: staleUnquoted },
+      { type: "command", command: staleRelocated },
+      ...unrelated.map((command) => ({ type: "command", command })),
+    );
+    writeFileSync(settings, JSON.stringify(polluted));
+
+    const statusBefore = runAt(movedAgainBin, ["setup", "status"]);
+    expect(statusBefore.status).toBe(1);
+    expect(statusBefore.stdout).toContain("CONFIG_INVALID");
+
+    const repaired = runAt(movedAgainBin, ["setup", "hooks"]);
+    expect(repaired.status, repaired.stdout).toBe(0);
+    expect(startCommands()).toEqual([...unrelated, expected2]);
+    expect(runAt(movedAgainBin, ["setup", "status"]).status).toBe(0);
+
+    expect(runAt(movedAgainBin, ["setup", "uninstall"]).status).toBe(0);
+    expect(startCommands()).toEqual(unrelated);
   } finally {
     l.clean();
   }
