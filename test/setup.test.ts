@@ -173,6 +173,22 @@ for (const dir of [".claude", ".codex", ".config", "all"])
         l.clean();
       }
     });
+// Intent: setup tests run under an inherited CLAUDE_CONFIG_DIR never write there.
+test("the lab sandbox overrides an inherited CLAUDE_CONFIG_DIR", () => {
+  const l = lab();
+  const inherited = join(l.dir, "inherited-claude");
+  mkdirSync(inherited);
+  const before = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = inherited;
+  try {
+    expect(cli(["setup", "hooks"], l.env).status).toBe(0);
+    expect(readdirSync(inherited)).toEqual([]);
+  } finally {
+    if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = before;
+    l.clean();
+  }
+});
 test("Claude hooks use CLAUDE_CONFIG_DIR settings", () => {
   const l = lab();
   const configDir = join(l.dir, "custom-claude");

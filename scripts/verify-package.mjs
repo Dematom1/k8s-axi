@@ -142,6 +142,7 @@ function invoke(cli, a, home, cwd = home) {
   const env = {
     ...process.env,
     HOME: home,
+    CLAUDE_CONFIG_DIR: join(home, ".claude"),
     XDG_CONFIG_HOME: join(home, ".config"),
     XDG_CACHE_HOME: join(home, ".cache"),
     KUBECONFIG: join(home, "no-kubeconfig"),
@@ -270,6 +271,7 @@ for (const event of ["SessionStart", "SessionEnd"]) {
     env: {
       ...process.env,
       HOME: home,
+      CLAUDE_CONFIG_DIR: join(home, ".claude"),
       XDG_CONFIG_HOME: join(home, ".config"),
       PATH: nodeBin,
       KUBECONFIG: join(home, "absent"),
@@ -304,6 +306,7 @@ const npx = spawnSync(
     env: {
       ...process.env,
       HOME: ephemeralHome,
+      CLAUDE_CONFIG_DIR: join(ephemeralHome, ".claude"),
       npm_config_cache: join(work, "npx-cache"),
       npm_config_ignore_scripts: "true",
     },
