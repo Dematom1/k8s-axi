@@ -37,13 +37,14 @@ Node 22.12 or newer, kubectl on PATH, and a named kubeconfig context with read a
 KUBECONFIG passes through unchanged. There is no in-cluster ServiceAccount configuration in v1.
 Client and server minors more than one apart produce an advisory warning on home.
 The tool does not log in or prompt. Credential plugins are run by kubectl and inherit the process deadline.
+Triage and the StatefulSet, DaemonSet, and CronJob views need `get` and `list` on `statefulsets`, `daemonsets`, and `cronjobs`; without them triage reports a partial result. The CronJob list, view, and triage check also need `list` on `jobs`; without it the list and view fail. The three `view` commands also read `pods` and `events`; without those the view fails.
 Exec additionally needs `create pods/exec` and `get secrets` for the selected container's referenced Secrets. Deployment targets need deployment reads and pod/ReplicaSet listing.
 
 ## Commands
 
 Run `k8s-axi` for an all-namespace overview or `k8s-axi <command> --help` for flags and examples.
 
-- `triage`: seven checks covering nodes, pods, deployments, jobs, PVCs, service endpoints, and recent warnings.
+- `triage`: ten checks covering nodes, pods, deployments, StatefulSets, DaemonSets, jobs, CronJobs, PVCs, service endpoints, and recent warnings.
 - `ctx`: local context, server, namespace, client version, and context names. No network.
 - `nodes`, `nodes view <node>`: readiness, pressure, version, conditions, taints, and resources.
 - `namespaces`, `namespaces view <name>`: discover namespaces; inspect phase and conditions.
@@ -51,6 +52,9 @@ Run `k8s-axi` for an all-namespace overview or `k8s-axi <command> --help` for fl
 - `pods logs <pod> [-c <container>] [--tail <n>] [--since <duration>] [--previous]`: fetches up to 1 MiB and returns the newest whole lines (default 100, maximum 1000), redacted best-effort. It requests one extra line (up to 1001) to detect omitted logs, then returns at most the requested tail; `--full` lifts only the character preview. Output includes the shown endpoints, whether more lines are available, and an omitted-line count when known. Truncated output includes a continuation hint. Unavailable container logs return `LOGS_UNAVAILABLE` (exit 1) with a hint to inspect the pod or its events.
 - Common kubectl reads are accepted: `get <resource> [name]`, `describe <resource> <name>`, and `logs <pod>` map to these read commands. `rollout status deployment/<name>` checks bounded rollout status without watching; `top` is unsupported. Writes remain refused.
 - `deployments`, `deployments view <name>`: rollout state and conditions.
+- `statefulsets`, `statefulsets view <name>`: ready versus desired replicas, update progress, and a problem status such as `NotReady (2/3)`. `view` adds current and update revisions, partition, update strategy, the owned pods with crash loops counted, and recent events.
+- `daemonsets`, `daemonsets view <name>`: ready versus desired nodes and a problem status such as `Unavailable (1)` or `Misscheduled (1)`. `view` adds scheduling and availability counts, update strategy, the owned pods with crash loops counted, and recent events. Pods of both are matched by owner reference, not by the object's selector.
+- `cronjobs`, `cronjobs view <name>`: schedule, last schedule, active runs, and `LastRunFailed` when the newest run did not succeed. `last-success` is not in the default columns: use `--fields cronjob,last-success` or `view`. `view` lists the CronJob's jobs with failed ones first, plus problem pods of those jobs and recent events. Status comes from the newest Job the CronJob owns, so a newer failed run shows even when an older overlapping run succeeds after it. Once that Job is deleted, by a history limit of 0 or a TTL, status falls back to the CronJob's own schedule and success times.
 - `jobs`, `pvcs`, `services`: completion, storage phase, and ready EndpointSlice counts. Each supports `view <name>` and named `get` reads.
 - `events [--warnings] [--since 15m] [--for Pod/name]`, `events view <name>`: newest first, timestamp, occurrence count, and message.
 - `secrets`, `secrets view <name>`: metadata and key names only.
@@ -71,7 +75,7 @@ Global flags: `--context <name>`, `--timeout <seconds>` (default 20, range 1 to 
 Namespaced lists default to the kubeconfig namespace, falling back to `default`. Home and triage default to all namespaces.
 Use `-A` for all namespaces or `-n <namespace>` for one. They cannot be combined. A namespace named `all` is not an alias for `-A`.
 Lists accept `--limit` (default 100, maximum 1000), `--fields <a,b>`, and `--problems`.
-Pods, deployments, and jobs also accept `-l <selector>`. The default list schema has at most four columns.
+Pods, deployments, StatefulSets, DaemonSets, jobs, and CronJobs also accept `-l <selector>`. The default list schema has at most four columns.
 `--full` only untruncates allowlisted text. It never adds object fields and changes nothing for Secrets.
 Logs use the limits described above.
 
@@ -141,7 +145,7 @@ Either integration path is sufficient. Neither is installed automatically.
 - **Hooks:** after a persistent install, run `k8s-axi setup hooks`. Claude Code and Codex get SessionStart context. OpenCode gets a managed ambient plugin. Claude Code SessionEnd records command names, counts, and the most-used context, not command arguments or output. It also stops port-forward sessions owned by the payload directory.
 
 The dedicated `k8s-axi-ctx` hook is local only and does not make a health claim. Setup refuses ephemeral npx installations.
-`setup status` reopens destinations. `setup uninstall` removes SessionStart and SessionEnd hooks and the managed plugin, preserving unrelated settings and the shared Codex feature flag. When `CLAUDE_CONFIG_DIR` is set, k8s-axi's SessionEnd hook and its setup status/install/uninstall use that directory; setup creates a missing directory with mode `0700` and `settings.json` with mode `0600`. The SDK-managed SessionStart hook also updates `~/.claude/settings.json`. In `~/.claude/settings.json` and `~/.codex/hooks.json`, axi-sdk-js treats any `SessionStart` hook command (including legacy `session_start` entries) containing `k8s-axi` as managed, so `setup uninstall` may also remove an unrelated hook whose command contains that text. This substring rule does not apply to k8s-axi's own SessionEnd handling or its custom `CLAUDE_CONFIG_DIR` SessionStart handling, which use narrower command matching.
+`setup status` reopens destinations. `setup uninstall` removes SessionStart and SessionEnd hooks and the managed plugin, preserving unrelated settings and the shared Codex feature flag. When `CLAUDE_CONFIG_DIR` is set, Claude SessionStart and SessionEnd hooks and `setup status`/`hooks`/`uninstall` use only that directory and leave `~/.claude/settings.json` untouched; setup creates a missing directory with mode `0700` and `settings.json` with mode `0600`. In `~/.codex/hooks.json`, axi-sdk-js treats any `SessionStart` hook command (including legacy `session_start` entries) containing `k8s-axi` as managed, so `setup uninstall` may also remove an unrelated Codex hook whose command contains that text. Claude `SessionStart` and `SessionEnd` handling use narrower command matching and preserve unrelated hooks in both `~/.claude/settings.json` and custom `CLAUDE_CONFIG_DIR` settings.
 Session memory is stored under `$XDG_CONFIG_HOME/k8s-axi`, or `~/.config/k8s-axi`. Version cache is stored under `$XDG_CACHE_HOME/k8s-axi`, or `~/.cache/k8s-axi`.
 
 ## Server-side read-only RBAC
@@ -171,10 +175,10 @@ rules:
     resources: [pods/log]
     verbs: [get]
   - apiGroups: [apps]
-    resources: [deployments]
+    resources: [deployments, statefulsets, daemonsets]
     verbs: [get, list]
   - apiGroups: [batch]
-    resources: [jobs]
+    resources: [jobs, cronjobs]
     verbs: [get, list]
   - apiGroups: [discovery.k8s.io]
     resources: [endpointslices]

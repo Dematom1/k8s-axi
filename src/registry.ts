@@ -44,8 +44,11 @@ export type ListResource =
   | "namespaces"
   | "pods"
   | "deployments.apps"
+  | "statefulsets.apps"
+  | "daemonsets.apps"
   | "replicasets.apps"
   | "jobs.batch"
+  | "cronjobs.batch"
   | "persistentvolumeclaims"
   | "services"
   | "endpointslices.discovery.k8s.io"
@@ -71,8 +74,11 @@ export type Read =
         | "node"
         | "pod"
         | "deployment.apps"
+        | "statefulset.apps"
+        | "daemonset.apps"
         | "namespace"
         | "job.batch"
+        | "cronjob.batch"
         | "persistentvolumeclaim"
         | "service"
         | "event";
@@ -302,8 +308,11 @@ export function assertSafe(argv: readonly string[]): void {
       "node",
       "pod",
       "deployment.apps",
+      "statefulset.apps",
+      "daemonset.apps",
       "namespace",
       "job.batch",
+      "cronjob.batch",
       "persistentvolumeclaim",
       "service",
       "event",
@@ -327,8 +336,11 @@ export function assertSafe(argv: readonly string[]): void {
       "namespaces",
       "pods",
       "deployments.apps",
+      "statefulsets.apps",
+      "daemonsets.apps",
       "replicasets.apps",
       "jobs.batch",
+      "cronjobs.batch",
       "persistentvolumeclaims",
       "services",
       "endpointslices.discovery.k8s.io",
@@ -355,8 +367,11 @@ export function assertSafe(argv: readonly string[]): void {
     [
       "pods",
       "deployments.apps",
+      "statefulsets.apps",
+      "daemonsets.apps",
       "replicasets.apps",
       "jobs.batch",
+      "cronjobs.batch",
       "endpointslices.discovery.k8s.io",
     ].includes(resource ?? "") &&
     rest[0]?.startsWith("--selector=")

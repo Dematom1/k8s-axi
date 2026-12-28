@@ -79,8 +79,14 @@ function helpFor(command: Parsed["command"], action: string): string {
                         ]
                       : []),
                     ...(["home", "triage"].includes(command) ? [] : ["--full"]),
-                    ...(["pods", "deployments", "jobs"].includes(command) &&
-                    action === "list"
+                    ...([
+                      "pods",
+                      "deployments",
+                      "statefulsets",
+                      "daemonsets",
+                      "jobs",
+                      "cronjobs",
+                    ].includes(command) && action === "list"
                       ? ["-l, --selector <selector>"]
                       : []),
                   ]),

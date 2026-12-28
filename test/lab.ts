@@ -39,6 +39,8 @@ export function lab(
   const env = {
     PATH: bin,
     HOME: join(dir, "home"),
+    // HOME alone does not isolate: an inherited CLAUDE_CONFIG_DIR wins over it.
+    CLAUDE_CONFIG_DIR: join(dir, "home/.claude"),
     XDG_CONFIG_HOME: join(dir, "home/.config"),
     XDG_CACHE_HOME: join(dir, "home/.cache"),
     XDG_STATE_HOME: join(realpathSync(dir), "home/.local/state"),

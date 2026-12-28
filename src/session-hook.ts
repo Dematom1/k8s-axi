@@ -13,7 +13,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { AxiError } from "axi-sdk-js";
 
-const path = () =>
+export const claudeSettingsPath = () =>
   join(
     process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"),
     "settings.json",
@@ -33,7 +33,7 @@ function isManagedEntry(entry: unknown): boolean {
 }
 
 function settings(): Record<string, unknown> {
-  const file = path();
+  const file = claudeSettingsPath();
   let value: unknown;
   try {
     value = JSON.parse(readFileSync(file, "utf8"));
@@ -54,7 +54,7 @@ function settings(): Record<string, unknown> {
 }
 
 export function writeClaudeSettings(value: Record<string, unknown>): void {
-  const file = path();
+  const file = claudeSettingsPath();
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     if (
@@ -144,7 +144,7 @@ export function uninstallSessionEndHook(): boolean {
   writeClaudeSettings(value);
   if (sessionEndHookStatus())
     throw new AxiError(
-      `SessionEnd hook remains in ${path()}`,
+      `SessionEnd hook remains in ${claudeSettingsPath()}`,
       "UPSTREAM_ERROR",
       ["Re-run `k8s-axi setup uninstall` after checking the settings file"],
     );

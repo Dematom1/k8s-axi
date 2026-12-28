@@ -12,22 +12,44 @@ import {
 } from "../kubectl.js";
 import { fail } from "../errors.js";
 import {
+  cronJobRows,
   workloadRow,
   workloadSpecs,
   deploymentDetail,
   claimOrJobDetail,
+  controllerDetail,
+  type WorkloadNoun,
 } from "../model/workloads.js";
 import { renderList, validateFields } from "../render.js";
 import { encodeObject } from "../toon.js";
 import { recentEvents } from "./events.js";
+const getResource = {
+  deployments: "deployment.apps",
+  statefulsets: "statefulset.apps",
+  daemonsets: "daemonset.apps",
+  jobs: "job.batch",
+  cronjobs: "cronjob.batch",
+  pvcs: "persistentvolumeclaim",
+} as const satisfies Record<WorkloadNoun, string>;
+const listResource = {
+  deployments: "deployments.apps",
+  statefulsets: "statefulsets.apps",
+  daemonsets: "daemonsets.apps",
+  jobs: "jobs.batch",
+  cronjobs: "cronjobs.batch",
+  pvcs: "persistentvolumeclaims",
+} as const satisfies Record<WorkloadNoun, ListResource>;
+const eventKind = {
+  deployments: "Deployment",
+  statefulsets: "StatefulSet",
+  daemonsets: "DaemonSet",
+  jobs: "Job",
+  cronjobs: "CronJob",
+  pvcs: "PersistentVolumeClaim",
+} as const satisfies Record<WorkloadNoun, string>;
 export async function workloadsCommand(p: Parsed): Promise<string> {
-  if (
-    p.command !== "deployments" &&
-    p.command !== "jobs" &&
-    p.command !== "pvcs"
-  )
-    throw new Error("invalid workload noun");
-  const noun = p.command,
+  if (!(p.command in workloadSpecs)) throw new Error("invalid workload noun");
+  const noun = p.command as WorkloadNoun,
     spec = workloadSpecs[noun];
   validateFields(spec, p);
   const d = deadline(p.timeout);
@@ -45,12 +67,7 @@ export async function workloadsCommand(p: Parsed): Promise<string> {
         await kubectl(
           {
             op: "get",
-            resource:
-              noun === "deployments"
-                ? "deployment.apps"
-                : noun === "jobs"
-                  ? "job.batch"
-                  : "persistentvolumeclaim",
+            resource: getResource[noun],
             name,
             ...(s.kind === "namespace" ? { namespace: s.name } : {}),
           },
@@ -104,42 +121,51 @@ export async function workloadsCommand(p: Parsed): Promise<string> {
           s.kind === "namespace" ? await scoped(s, t, d, read) : await read();
       }
     }
+    let detail: Record<string, unknown>;
+    if (noun === "deployments")
+      detail = deploymentDetail(rows[0] ?? {}, p.full);
+    else if (
+      noun === "statefulsets" ||
+      noun === "daemonsets" ||
+      noun === "cronjobs"
+    ) {
+      // Pods and Jobs are joined by ownerReferences so that nothing here trusts
+      // the object's spec.selector to match pods or to build kubectl arguments.
+      const [pods, jobs] = await Promise.all([
+        readList({ op: "list", resource: "pods", scope: s }, t, d),
+        noun === "cronjobs"
+          ? readList({ op: "list", resource: "jobs.batch", scope: s }, t, d)
+          : Promise.resolve([]),
+      ]);
+      detail = controllerDetail(rows[0] ?? {}, noun, { pods, jobs }, p.full);
+    } else detail = claimOrJobDetail(rows[0] ?? {}, noun, p.full);
     return encodeObject({
       context: t.context,
-      ...(noun === "deployments"
-        ? deploymentDetail(rows[0] ?? {}, p.full)
-        : claimOrJobDetail(rows[0] ?? {}, noun, p.full)),
-      events: await recentEvents(
-        t,
-        s,
-        d,
-        noun === "deployments"
-          ? "Deployment"
-          : noun === "jobs"
-            ? "Job"
-            : "PersistentVolumeClaim",
-        name,
-        p.full,
-      ),
+      ...detail,
+      events: await recentEvents(t, s, d, eventKind[noun], name, p.full),
     });
   }
-  const resources: Record<typeof noun, ListResource> = {
-    deployments: "deployments.apps",
-    jobs: "jobs.batch",
-    pvcs: "persistentvolumeclaims",
-  };
-  const rows = await scoped(s, t, d, () =>
-    readList(
-      { op: "list", resource: resources[noun], scope: s, selector: p.selector },
-      t,
-      d,
-    ),
-  );
-  return renderList(
-    rows.map((x) => workloadRow(x, noun, s.kind === "all")),
-    spec,
-    p,
-    scopeLabel(s),
-    t.context,
-  );
+  const all = s.kind === "all";
+  const rows = await scoped(s, t, d, async () => {
+    // The selector names CronJob labels, which their Jobs need not carry.
+    const [items, jobs] = await Promise.all([
+      readList(
+        {
+          op: "list",
+          resource: listResource[noun],
+          scope: s,
+          selector: p.selector,
+        },
+        t,
+        d,
+      ),
+      noun === "cronjobs"
+        ? readList({ op: "list", resource: "jobs.batch", scope: s }, t, d)
+        : Promise.resolve([]),
+    ]);
+    return noun === "cronjobs"
+      ? cronJobRows(items, jobs, all)
+      : items.map((x) => workloadRow(x, noun, all));
+  });
+  return renderList(rows, spec, p, scopeLabel(s), t.context);
 }

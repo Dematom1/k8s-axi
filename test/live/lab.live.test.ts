@@ -162,12 +162,15 @@ test.skipIf(process.env.K8S_AXI_LAB_LIVE !== "1")(
       ["pods", "logs", "chatty", "--tail", "100", "-n", "fixtures", "--full"],
       0,
     );
-    for (const pod of ["crashy", "crashy2"])
-      for (const full of [[], ["--full"]])
-        expect(
-          run(["pods", "logs", pod, "-n", "fixtures", "--previous", ...full], 1)
-            .code,
-        ).toBe("LOGS_UNAVAILABLE");
+    // chatty never restarts. A crash-looping pod's previous logs come and go as
+    // the kubelet prunes dead containers, so it cannot stand for the missing case.
+    for (const full of [[], ["--full"]])
+      expect(
+        run(
+          ["pods", "logs", "chatty", "-n", "fixtures", "--previous", ...full],
+          1,
+        ).code,
+      ).toBe("LOGS_UNAVAILABLE");
     const failedJobPod = spawnSync(
       "kubectl",
       [

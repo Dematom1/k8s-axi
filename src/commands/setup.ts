@@ -1,22 +1,26 @@
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { homedir } from "node:os";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import {
+  computeCodexConfigUpdate,
+  computeSessionStartHookRemoval,
   computeSessionStartHookUpdate,
   detectInstallMethod,
   installSessionStartHooks,
-  uninstallSessionStartHooks,
   sessionStartHookStatus,
   type HookSettings,
 } from "axi-sdk-js";
 import {
+  claudeSettingsPath,
   installSessionEndHook,
   uninstallSessionEndHook,
   sessionEndHookStatus,
@@ -26,6 +30,7 @@ import type { Parsed } from "../args.js";
 import { fail, usage } from "../errors.js";
 import { object, objects } from "../kubectl.js";
 import { encodeObject } from "../toon.js";
+const OPENCODE_MANAGED_MARKER = "axi-sdk-js managed opencode plugin: k8s-axi";
 function entrypoint(): string {
   return realpathSync(
     join(dirname(fileURLToPath(import.meta.url)), "../../bin/k8s-axi-ctx.js"),
@@ -34,17 +39,120 @@ function entrypoint(): string {
 function quote(s: string): string {
   return `'${s.replaceAll("'", "'\\''")}'`;
 }
+function isManagedCtxScriptPath(rawPath: string): boolean {
+  const normalized = rawPath.replaceAll("\\", "/");
+  return /(?:^|\/)(?:dist\/bin|node_modules\/k8s-axi\/(?:dist\/)?bin)\/k8s-axi-ctx\.js$/.test(
+    normalized,
+  );
+}
+function isNodeExecutable(token: string): boolean {
+  if (token === process.execPath) return true;
+  const name = token.replaceAll("\\", "/").split("/").pop() ?? "";
+  return /^node(?:js|\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(name);
+}
+function parseShellWords(command: string): string[] | null {
+  const words: string[] = [];
+  let current = "";
+  let inWord = false;
+  let quoteChar: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (ch === undefined) continue;
+    if (quoteChar === "'") {
+      if (ch === "'") quoteChar = null;
+      else current += ch;
+      continue;
+    }
+    if (quoteChar === '"') {
+      if (ch === '"') quoteChar = null;
+      else if (ch === "\\") {
+        const nextCh = command[i + 1];
+        if (nextCh !== undefined && '"\\$`'.includes(nextCh)) {
+          i++;
+          current += nextCh;
+        } else current += ch;
+      } else current += ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (inWord) {
+        words.push(current);
+        current = "";
+        inWord = false;
+      }
+      continue;
+    }
+    inWord = true;
+    if (ch === "'" || ch === '"') {
+      quoteChar = ch;
+    } else if (ch === "\\" && i + 1 < command.length) {
+      i++;
+      current += command[i] ?? "";
+    } else {
+      current += ch;
+    }
+  }
+  if (quoteChar !== null) return null;
+  if (inWord) words.push(current);
+  return words;
+}
+function isUnquotedManagedCtxPath(command: string): boolean {
+  return (
+    /^(?:\/|[A-Za-z]:[\\/])/.test(command) &&
+    !/\s(?:[A-Za-z]:)?[\\/]/.test(command) &&
+    !/[;&|<>`\n\r]/.test(command) &&
+    isManagedCtxScriptPath(command)
+  );
+}
 function isManagedClaudeStartHook(hook: unknown): boolean {
   const command = object(hook).command;
   if (typeof command !== "string") return false;
   const expected = `${quote(process.execPath)} ${quote(entrypoint())}`;
-  return (
-    command === expected ||
-    command === "k8s-axi-ctx" ||
-    /(?:^|\/)node_modules\/k8s-axi\/(?:dist\/)?bin\/k8s-axi-ctx\.js['"]?$/.test(
-      command,
-    )
-  );
+  if (command === expected || command === "k8s-axi-ctx") return true;
+  const words = parseShellWords(command);
+  const [first, second] = words ?? [];
+  if (
+    words?.length === 1 &&
+    first !== undefined &&
+    isManagedCtxScriptPath(first)
+  )
+    return true;
+  if (
+    words?.length === 2 &&
+    first !== undefined &&
+    second !== undefined &&
+    isNodeExecutable(first) &&
+    isManagedCtxScriptPath(second)
+  )
+    return true;
+  return isUnquotedManagedCtxPath(command);
+}
+function renderOpenCodePlugin(entry: string): string {
+  const stage = mkdtempSync(join(tmpdir(), "k8s-axi-opencode-"));
+  const stageErrors: string[] = [];
+  try {
+    // axi-sdk-js writes ~/.claude/settings.json unconditionally and does not
+    // export its OpenCode plugin renderer; isolate it in a scratch home.
+    installSessionStartHooks({
+      marker: "k8s-axi",
+      execPath: entry,
+      binaryNames: [],
+      distEntrypoints: ["dist/bin/k8s-axi-ctx.js"],
+      homeDir: stage,
+      onError: (e) => stageErrors.push(e),
+    });
+    const renderedPath = sessionStartHookStatus({
+      marker: "k8s-axi",
+      homeDir: stage,
+    }).opencode.path;
+    if (stageErrors.length || !existsSync(renderedPath))
+      throw new Error(
+        stageErrors.join("; ") || "OpenCode plugin was not generated",
+      );
+    return readFileSync(renderedPath, "utf8");
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
 }
 function updateClaudeStartHook(
   settings: Record<string, unknown>,
@@ -52,14 +160,18 @@ function updateClaudeStartHook(
 ): boolean {
   const hooks = object(settings.hooks);
   const groups = objects(hooks.SessionStart);
+  const legacy = Array.isArray(hooks.session_start) ? hooks.session_start : [];
+  const legacyKept = legacy.filter((entry) => !isManagedClaudeStartHook(entry));
+  const legacyChanged = legacyKept.length !== legacy.length;
   const managed = groups
     .flatMap((group) => objects(group.hooks))
     .filter(isManagedClaudeStartHook);
   if (
-    (command &&
+    !legacyChanged &&
+    ((command &&
       managed.length === 1 &&
       object(managed[0]).command === command) ||
-    (!command && managed.length === 0)
+      (!command && managed.length === 0))
   )
     return false;
   const destination = groups.findIndex((group) =>
@@ -70,12 +182,16 @@ function updateClaudeStartHook(
     return matcher === undefined || matcher === null || matcher === "";
   });
   const target = destination === -1 ? broad : destination;
-  let changed = false;
+  let changed = legacyChanged;
+  if (legacyChanged) {
+    if (legacyKept.length) hooks.session_start = legacyKept;
+    else delete hooks.session_start;
+  }
   const next: Record<string, unknown>[] = groups.flatMap((group, index) => {
     const entries = objects(group.hooks).filter((entry) => {
-      const managed = isManagedClaudeStartHook(entry);
-      if (managed) changed = true;
-      return !managed;
+      const isManaged = isManagedClaudeStartHook(entry);
+      if (isManaged) changed = true;
+      return !isManaged;
     });
     if (command && index === target) {
       entries.push({ type: "command", command, timeout: 10 });
@@ -99,10 +215,7 @@ function updateClaudeStartHook(
 }
 export function hookStatus() {
   const s = sessionStartHookStatus({ marker: "k8s-axi" });
-  const claudePath = join(
-    process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"),
-    "settings.json",
-  );
+  const claudePath = claudeSettingsPath();
   s.claude.path = claudePath;
   for (const [file, json] of [
     [s.claude.path, true],
@@ -138,14 +251,20 @@ export function hookStatus() {
       fail("CONFIG_INVALID", `cannot read or parse hook destination ${file}`);
     }
   }
+  const claudeHooks = existsSync(claudePath)
+    ? object(object(JSON.parse(readFileSync(claudePath, "utf8"))).hooks)
+    : {};
+  const claudeLegacyManaged = (
+    Array.isArray(claudeHooks.session_start) ? claudeHooks.session_start : []
+  ).some(isManagedClaudeStartHook);
   s.claude.installed =
-    existsSync(claudePath) &&
-    objects(
-      object(object(JSON.parse(readFileSync(claudePath, "utf8"))).hooks)
-        .SessionStart,
-    ).some((group) => objects(group.hooks).some(isManagedClaudeStartHook));
+    claudeLegacyManaged ||
+    objects(claudeHooks.SessionStart).some((group) =>
+      objects(group.hooks).some(isManagedClaudeStartHook),
+    );
   const expected = `${quote(process.execPath)} ${quote(entrypoint())}`;
   const starts = (file: string) => {
+    if (file === s.claude.path && claudeLegacyManaged) return false;
     const commands = objects(
       object(object(JSON.parse(readFileSync(file, "utf8"))).hooks).SessionStart,
     )
@@ -207,34 +326,62 @@ export async function setupCommand(p: Parsed): Promise<string> {
   }
   const errors: string[] = [];
   let wroteSettings = false;
+  const s = sessionStartHookStatus({ marker: "k8s-axi" });
+  s.claude.path = claudeSettingsPath();
   if (p.action === "uninstall") {
-    uninstallSessionStartHooks({
-      marker: "k8s-axi",
-      onError: (e) => errors.push(e),
-    });
-    if (process.env.CLAUDE_CONFIG_DIR) {
-      const file = join(process.env.CLAUDE_CONFIG_DIR, "settings.json");
-      try {
-        const current: unknown = JSON.parse(readFileSync(file, "utf8"));
-        if (
-          typeof current !== "object" ||
-          current === null ||
-          Array.isArray(current)
-        )
-          throw new Error("settings must be a JSON object");
-        const changed = updateClaudeStartHook(
-          current as Record<string, unknown>,
+    try {
+      const current: unknown = JSON.parse(readFileSync(s.claude.path, "utf8"));
+      if (
+        typeof current !== "object" ||
+        current === null ||
+        Array.isArray(current)
+      )
+        throw new Error("settings must be a JSON object");
+      const changed = updateClaudeStartHook(current as Record<string, unknown>);
+      if (changed) writeClaudeSettings(current as Record<string, unknown>);
+    } catch (error) {
+      if (!(
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        error.code === "ENOENT"
+      ))
+        errors.push(`could not remove Claude hook: ${String(error)}`);
+    }
+    try {
+      if (existsSync(s.codex.path)) {
+        const current = JSON.parse(
+          readFileSync(s.codex.path, "utf8"),
+        ) as HookSettings;
+        const [updated, changed] = computeSessionStartHookRemoval(
+          current,
+          "k8s-axi",
         );
-        if (changed) writeClaudeSettings(current as Record<string, unknown>);
-      } catch (error) {
-        if (!(
-          error &&
-          typeof error === "object" &&
-          "code" in error &&
-          error.code === "ENOENT"
-        ))
-          errors.push(`could not remove custom Claude hook: ${String(error)}`);
+        if (changed)
+          writeFileSync(
+            s.codex.path,
+            `${JSON.stringify(updated, null, 2)}\n`,
+            "utf8",
+          );
       }
+    } catch (error) {
+      errors.push(`${s.codex.path}: ${String(error)}`);
+    }
+    try {
+      if (existsSync(s.opencode.path)) {
+        if (
+          readFileSync(s.opencode.path, "utf8").includes(
+            OPENCODE_MANAGED_MARKER,
+          )
+        )
+          rmSync(s.opencode.path, { force: true });
+        else
+          errors.push(
+            `${s.opencode.path}: refusing to remove unmanaged OpenCode plugin`,
+          );
+      }
+    } catch (error) {
+      errors.push(`${s.opencode.path}: ${String(error)}`);
     }
     try {
       uninstallSessionEndHook();
@@ -251,101 +398,113 @@ export async function setupCommand(p: Parsed): Promise<string> {
           "Install globally with npm install -g k8s-axi, then run `k8s-axi setup hooks`",
         ],
       );
-    const s = sessionStartHookStatus({ marker: "k8s-axi" });
-    s.claude.path = join(
-      process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"),
-      "settings.json",
-    );
-    if (
-      before.claude !== "installed" ||
-      before.codex !== "installed" ||
-      before.opencode !== "installed"
-    )
-      installSessionStartHooks({
-        marker: "k8s-axi",
-        execPath: entry,
-        binaryNames: [],
-        distEntrypoints: ["dist/bin/k8s-axi-ctx.js"],
-        onError: (e) => errors.push(e),
-      });
     // Agent JSON commands run through a shell; pin Node too and quote both paths.
-    for (const file of [s.claude.path, s.codex.path])
-      try {
-        if (file === s.claude.path) {
-          const current = object(
-            existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {},
-          );
-          if (
-            updateClaudeStartHook(
-              current,
-              `${quote(process.execPath)} ${quote(entry)}`,
-            )
-          ) {
-            writeClaudeSettings(current);
-            wroteSettings = true;
-          }
-          continue;
-        }
-        const installed = existsSync(file)
-          ? readFileSync(file, "utf8")
-          : "{}\n";
-        const current = object(JSON.parse(installed));
-        const initial = JSON.stringify(current, null, 2) + "\n";
-        const [next, changed] = computeSessionStartHookUpdate(
-          current as HookSettings,
-          {
-            marker: "k8s-axi",
-            command: `${quote(process.execPath)} ${quote(entry)}`,
-          },
-        );
-        // Work around axi-sdk-js#259: its update repairs only the first managed hook.
-        const expected = `${quote(process.execPath)} ${quote(entry)}`;
-        const groups = objects(object(next.hooks).SessionStart);
-        const isManaged = (hook: unknown) => {
-          const command = object(hook).command;
-          return (
-            typeof command === "string" &&
-            (command.includes("k8s-axi") || command === "k8s-axi-ctx")
-          );
-        };
-        const broadGroup = groups.findIndex((group) => {
-          const matcher = object(group).matcher;
-          return matcher === undefined || matcher === null || matcher === "";
-        });
-        const managedGroup = groups.findIndex((group) =>
-          objects(group.hooks).some(isManaged),
-        );
-        const destination = managedGroup === -1 ? broadGroup : managedGroup;
-        const managedEntry = groups
-          .flatMap((group) => objects(group.hooks))
-          .find((hook) => object(hook).command === expected);
-        const canonical = {
-          ...(managedEntry ? object(managedEntry) : {}),
-          type: "command",
+    const expected = `${quote(process.execPath)} ${quote(entry)}`;
+    try {
+      const current = object(
+        existsSync(s.claude.path)
+          ? JSON.parse(readFileSync(s.claude.path, "utf8"))
+          : {},
+      );
+      if (updateClaudeStartHook(current, expected)) {
+        writeClaudeSettings(current);
+        wroteSettings = true;
+      }
+    } catch (error) {
+      errors.push(`could not pin Claude hook command: ${String(error)}`);
+    }
+    try {
+      const installed = existsSync(s.codex.path)
+        ? readFileSync(s.codex.path, "utf8")
+        : "{}\n";
+      const current = object(JSON.parse(installed));
+      const initial = JSON.stringify(current, null, 2) + "\n";
+      const [next, changed] = computeSessionStartHookUpdate(
+        current as HookSettings,
+        {
+          marker: "k8s-axi",
           command: expected,
-          timeout: 10,
-        };
-        const normalized: Record<string, unknown>[] = groups.flatMap(
-          (group, index) => {
-            const kept = objects(group.hooks).filter(
-              (hook) => !isManaged(hook),
-            );
-            if (index === destination) kept.push(canonical);
-            return kept.length ? [{ ...group, hooks: kept }] : [];
-          },
+        },
+      );
+      // Work around axi-sdk-js#259: its update repairs only the first managed hook.
+      const groups = objects(object(next.hooks).SessionStart);
+      const isManaged = (hook: unknown) => {
+        const command = object(hook).command;
+        return (
+          typeof command === "string" &&
+          (command.includes("k8s-axi") || command === "k8s-axi-ctx")
         );
-        if (destination < 0)
-          normalized.push({ matcher: "", hooks: [canonical] });
-        object(next.hooks).SessionStart = normalized;
-        const serialized = JSON.stringify(next, null, 2) + "\n";
-        if ((changed || serialized !== initial) && serialized !== installed) {
-          mkdirSync(dirname(file), { recursive: true });
-          writeFileSync(file, serialized);
+      };
+      const broadGroup = groups.findIndex((group) => {
+        const matcher = object(group).matcher;
+        return matcher === undefined || matcher === null || matcher === "";
+      });
+      const managedGroup = groups.findIndex((group) =>
+        objects(group.hooks).some(isManaged),
+      );
+      const destination = managedGroup === -1 ? broadGroup : managedGroup;
+      const managedEntry = groups
+        .flatMap((group) => objects(group.hooks))
+        .find((hook) => object(hook).command === expected);
+      const canonical = {
+        ...(managedEntry ? object(managedEntry) : {}),
+        type: "command",
+        command: expected,
+        timeout: 10,
+      };
+      const normalized: Record<string, unknown>[] = groups.flatMap(
+        (group, index) => {
+          const kept = objects(group.hooks).filter((hook) => !isManaged(hook));
+          if (index === destination) kept.push(canonical);
+          return kept.length ? [{ ...group, hooks: kept }] : [];
+        },
+      );
+      if (destination < 0) normalized.push({ matcher: "", hooks: [canonical] });
+      object(next.hooks).SessionStart = normalized;
+      const serialized = JSON.stringify(next, null, 2) + "\n";
+      if ((changed || serialized !== initial) && serialized !== installed) {
+        mkdirSync(dirname(s.codex.path), { recursive: true });
+        writeFileSync(s.codex.path, serialized);
+        wroteSettings = true;
+      }
+    } catch (error) {
+      errors.push(`could not pin Codex hook command: ${String(error)}`);
+    }
+    try {
+      const current = existsSync(s.codex.userFeaturePath)
+        ? readFileSync(s.codex.userFeaturePath, "utf8")
+        : "";
+      const [updated, changed] = computeCodexConfigUpdate(current);
+      if (changed) {
+        mkdirSync(dirname(s.codex.userFeaturePath), { recursive: true });
+        writeFileSync(s.codex.userFeaturePath, updated, "utf8");
+        wroteSettings = true;
+      }
+    } catch (error) {
+      errors.push(`${s.codex.userFeaturePath}: ${String(error)}`);
+    }
+    if (before.opencode !== "installed") {
+      try {
+        const next = renderOpenCodePlugin(entry);
+        mkdirSync(dirname(s.opencode.path), { recursive: true });
+        const current = existsSync(s.opencode.path)
+          ? readFileSync(s.opencode.path, "utf8")
+          : undefined;
+        if (
+          current !== undefined &&
+          !current.includes(OPENCODE_MANAGED_MARKER)
+        ) {
+          errors.push(
+            `${s.opencode.path}: refusing to overwrite unmanaged OpenCode plugin`,
+          );
+        } else if (current !== next) {
+          writeFileSync(s.opencode.path, next, "utf8");
           wroteSettings = true;
         }
       } catch (error) {
-        errors.push(`could not pin hook command: ${String(error)}`);
+        errors.push(`${s.opencode.path}: ${String(error)}`);
       }
+    }
     try {
       installSessionEndHook(realpathSync(join(dirname(entry), "k8s-axi.js")));
     } catch {
