@@ -17,7 +17,7 @@ import { afterEach, expect, test } from "vitest";
 import { cli } from "./helpers.js";
 import { lab, targetRules, type Rule } from "./lab.js";
 import { object } from "../src/kubectl.js";
-import { sameChild } from "../src/actions/port-forward.js";
+import { processIdentity, sameChild } from "../src/actions/port-forward.js";
 
 const labs: ReturnType<typeof lab>[] = [];
 function setup(extra: Rule[] = []) {
@@ -441,7 +441,11 @@ test.each(["match", "pid", "pgid", "started", "argv", "unreadable"])(
       throw new Error("missing identity");
     const childPid = child.pid;
     process.kill(r.record.supervisor_pid, "SIGKILL");
-    await sleep(150);
+    // kill returns before the process is gone, and list keeps a session whose supervisor ps still shows alive.
+    const supervisor = r.record.supervisor_pid;
+    await expect
+      .poll(() => processIdentity(supervisor), { timeout: 5000 })
+      .toBeUndefined();
     if (field === "pid") child.pid = 99999999;
     if (field === "pgid") {
       child.pgid = 99999999;
