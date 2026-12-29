@@ -33,6 +33,6 @@ jobs:
           set -eu
           echo "registry: $(npm config get registry)"
           echo "npmrc lines (no secret values here):"
-          sed -E 's/(_authToken=).*/\1<value>/' "$HOME/.npmrc"
+          sed -E 's/(_authToken=).*/\1<value>/' "$NPM_CONFIG_USERCONFIG"
           echo "read-only lookup of the published version:"
           npm view k8s-axi version
