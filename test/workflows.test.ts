@@ -74,10 +74,10 @@ test("all action refs pinned and triggers safe", () => {
       expect(m[1]).toMatch(/@[a-f0-9]{40}$/);
   }
 });
-const KEY_HOLDERS = {
-  "monthly-release/release": "${{ steps.repository.outputs.name }}",
-  "release-please/release-please": "${{ github.event.repository.name }}",
-};
+const KEY_HOLDERS = [
+  "monthly-release/release",
+  "release-please/release-please",
+];
 const MERGE_ACTION =
   "Dematom1/argocd-axi/.github/actions/merge-release@0f44195afc659da991ef069c745cb8b5ad9dc4fa";
 
@@ -106,14 +106,14 @@ test("release key is read only by protected token steps", () => {
           )
         )
           continue;
-        const holder = `${name}/${id}` as keyof typeof KEY_HOLDERS;
+        const holder = `${name}/${id}`;
         expect(step["continue-on-error"]).toBeUndefined();
         expect(step.name).toBe("Mint release App token");
         expect(step.with).toEqual({
           "app-id": "${{ secrets.RELEASE_APP_ID }}",
           "private-key": "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
-          owner: "${{ github.repository_owner }}",
-          repositories: KEY_HOLDERS[holder],
+          // An owner with no repository would cover the whole installation.
+          repositories: "${{ github.repository }}",
           "permission-contents": "write",
           "permission-pull-requests": "write",
         });
@@ -137,7 +137,7 @@ test("release key is read only by protected token steps", () => {
       for (const event of Object.keys(object(w.on)))
         expect(["push", "schedule", "workflow_dispatch"]).toContain(event);
   }
-  expect(holders.sort()).toEqual(Object.keys(KEY_HOLDERS));
+  expect(holders.sort()).toEqual(KEY_HOLDERS);
 });
 
 // The operators these job conditions use, with GitHub's case-insensitive
@@ -209,12 +209,22 @@ const shell = (script: string, env: Record<string, string>) => {
 // first Monday or by a dispatch with dry run off. A dry run holds no key.
 test("monthly release routes every event, ref, day and dry-run value", () => {
   const w = workflow("monthly-release");
-  expect(Object.keys(object(w.on))).toEqual(["schedule", "workflow_dispatch"]);
+  const on = object(w.on);
+  expect(Object.keys(on).sort()).toEqual(["schedule", "workflow_dispatch"]);
+  expect(on.schedule).toEqual([{ cron: "0 8 * * 1" }]);
+  expect(object(object(on.workflow_dispatch).inputs)["dry-run"]).toMatchObject({
+    type: "boolean",
+    default: true,
+  });
   const jobs = object(w.jobs),
     gate = object(jobs.gate),
     preview = object(jobs.preview),
     release = object(jobs.release);
-  const script = text(objects(gate.steps)[0]?.run);
+  const step = objects(gate.steps)[0];
+  expect(step?.id).toBe("gate");
+  expect(step?.env).toEqual({ EVENT: "${{ github.event_name }}" });
+  expect(gate.outputs).toEqual({ run: "${{ steps.gate.outputs.run }}" });
+  const script = text(step?.run);
   let cases = 0;
   for (const event of ["schedule", "workflow_dispatch"])
     // Expressions ignore case, so Main is the branch that would slip past them.
@@ -225,14 +235,12 @@ test("monthly release routes every event, ref, day and dry-run value", () => {
       "refs/tags/v1.0.0",
     ])
       for (const day of ["01", "07", "08", "31"]) {
-        const run =
-          shell('date() { echo "$DAY"; }\n' + script, {
-            DAY: day,
-            EVENT: event,
-            GITHUB_REF: ref,
-          })
-            .trim()
-            .split("=")[1] ?? "";
+        const out = shell('date() { echo "$DAY"; }\n' + script, {
+          DAY: day,
+          EVENT: event,
+          GITHUB_REF: ref,
+        });
+        const run = /^run=(.*)$/m.exec(out)?.[1];
         for (const dry of event === "schedule" ? [null] : [true, false]) {
           cases++;
           const values = {
@@ -274,12 +282,6 @@ test("monthly release routes every event, ref, day and dry-run value", () => {
     "release-author": "${{ steps.app.outputs.app-slug }}[bot]",
     "release-token": "${{ steps.app.outputs.token }}",
   });
-  // The mint names the repository this step derives.
-  const repository = objects(release.steps)[0];
-  expect(repository?.id).toBe("repository");
-  expect(
-    shell(text(repository?.run), { GITHUB_REPOSITORY: "Dematom1/k8s-axi" }),
-  ).toBe("name=k8s-axi\n");
 });
 test("release-please and CI also run on a weekly schedule", () => {
   for (const name of ["release-please", "ci"])
