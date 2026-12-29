@@ -1,0 +1,38 @@
+name: tmp publish path check
+
+on:
+  push:
+    branches: [tmp/check-publish-path-k8a-23]
+
+permissions:
+  contents: read
+
+jobs:
+  publish-path:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Require npm >= 11.15.0 (same guard as the publish job)
+        run: |
+          set -eu
+          version="$(npm --version)"
+          echo "npm $version"
+          node -e '
+            const [major, minor] = process.argv[1].split(".").map(Number);
+            process.exit(major > 11 || (major === 11 && minor >= 15) ? 0 : 1);
+          ' "$version"
+
+      - name: Show the npm config setup-node wrote and read the registry
+        run: |
+          set -eu
+          echo "registry: $(npm config get registry)"
+          echo "npmrc lines (no secret values here):"
+          sed -E 's/(_authToken=).*/\1<value>/' "$HOME/.npmrc"
+          echo "read-only lookup of the published version:"
+          npm view k8s-axi version
