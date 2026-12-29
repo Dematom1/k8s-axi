@@ -1,5 +1,7 @@
 import { test, expect } from "vitest";
-import { readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { load } from "js-yaml";
 import { object, objects, text } from "../src/kubectl.js";
@@ -72,19 +74,212 @@ test("all action refs pinned and triggers safe", () => {
       expect(m[1]).toMatch(/@[a-f0-9]{40}$/);
   }
 });
-test("monthly release uses the shared pinned workflow and release App", () => {
+const KEY_HOLDERS = {
+  "monthly-release/release": "${{ steps.repository.outputs.name }}",
+  "release-please/release-please": "${{ github.event.repository.name }}",
+};
+const MERGE_ACTION =
+  "Dematom1/argocd-axi/.github/actions/merge-release@0f44195afc659da991ef069c745cb8b5ad9dc4fa";
+
+// The release key rule: the private key is read only by the App-token step of a
+// job bound to the main-only Environment, in a workflow no pull request starts.
+test("release key is read only by protected token steps", () => {
+  const holders: string[] = [];
+  for (const file of readdirSync(".github/workflows")) {
+    const name = file.replace(/\.ya?ml$/, "");
+    const w = object(load(readFileSync(".github/workflows/" + file, "utf8")));
+    // Indexed and whole-context reads could carry the key without naming it.
+    expect(JSON.stringify(w)).not.toMatch(
+      /toJSON\(\s*secrets|secrets\s*(\[|\.\*)/i,
+    );
+    let allowed = 0;
+    for (const [id, value] of Object.entries(object(w.jobs))) {
+      const job = object(value);
+      expect(job.secrets, `${file}/${id} forwards secrets`).toBeUndefined();
+      if (job.environment !== "trusted-main-automation") continue;
+      expect(job["continue-on-error"]).toBeUndefined();
+      const steps = objects(job.steps);
+      for (const step of steps) {
+        if (
+          !/^actions\/create-github-app-token@[0-9a-f]{40}$/.test(
+            text(step.uses),
+          )
+        )
+          continue;
+        const holder = `${name}/${id}` as keyof typeof KEY_HOLDERS;
+        expect(step["continue-on-error"]).toBeUndefined();
+        expect(step.name).toBe("Mint release App token");
+        expect(step.with).toEqual({
+          "app-id": "${{ secrets.RELEASE_APP_ID }}",
+          "private-key": "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
+          owner: "${{ github.repository_owner }}",
+          repositories: KEY_HOLDERS[holder],
+          "permission-contents": "write",
+          "permission-pull-requests": "write",
+        });
+        const output = "${{ steps." + text(step.id) + ".outputs.token }}";
+        const user = steps.find((s) =>
+          Object.values(object(s.with ?? {})).includes(output),
+        );
+        expect(user?.name, holder + " has no token user").toBeDefined();
+        expect(user?.["continue-on-error"]).toBeUndefined();
+        holders.push(holder);
+        allowed++;
+      }
+    }
+    // Actions matches secret names without regard to case.
+    expect(
+      JSON.stringify(w).toUpperCase().split("RELEASE_APP_PRIVATE_KEY").length -
+        1,
+      file + " reads the release key outside a protected token step",
+    ).toBe(allowed);
+    if (allowed)
+      for (const event of Object.keys(object(w.on)))
+        expect(["push", "schedule", "workflow_dispatch"]).toContain(event);
+  }
+  expect(holders.sort()).toEqual(Object.keys(KEY_HOLDERS));
+});
+
+// The operators these job conditions use, with GitHub's case-insensitive
+// string comparison. Anything else throws.
+function expression(source: string, values: Record<string, unknown>) {
+  const tokens = source.match(/'[^']*'|&&|\|\||==|[!()]|[\w.-]+|\S/g) ?? [];
+  let at = 0;
+  const take = (token: string) => tokens[at] === token && ++at > 0;
+  const primary = (): unknown => {
+    if (take("!")) return !primary();
+    if (take("(")) {
+      const value = either();
+      if (!take(")")) throw new Error("unbalanced: " + source);
+      return value;
+    }
+    const token = tokens[at++] ?? "";
+    if (token.startsWith("'")) return token.slice(1, -1);
+    if (token === "toJSON") return JSON.stringify(primary() ?? null);
+    if (!(token in values)) throw new Error(`${source} reads ${token}`);
+    return values[token];
+  };
+  const equals = (): unknown => {
+    let value = primary();
+    while (take("==")) {
+      const other = primary();
+      if (typeof value !== "string" || typeof other !== "string")
+        throw new Error("non-string comparison: " + source);
+      value = value.toLowerCase() === other.toLowerCase();
+    }
+    return value;
+  };
+  const both = (): unknown => {
+    let value = equals();
+    while (take("&&")) {
+      const other = equals();
+      value = value && other;
+    }
+    return value;
+  };
+  const either = (): unknown => {
+    let value = both();
+    while (take("||")) {
+      const other = both();
+      value = value || other;
+    }
+    return value;
+  };
+  const result = either();
+  if (at !== tokens.length) throw new Error("unsupported: " + source);
+  return Boolean(result);
+}
+
+const shell = (script: string, env: Record<string, string>) => {
+  const dir = mkdtempSync(join(tmpdir(), "k8s-axi-workflow-"));
+  try {
+    const out = join(dir, "output");
+    const run = spawnSync("bash", ["-ec", script], {
+      env: { PATH: process.env.PATH, ...env, GITHUB_OUTPUT: out },
+      encoding: "utf8",
+    });
+    expect(run.status, run.stderr).toBe(0);
+    return readFileSync(out, "utf8");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+// Only a real merge from main may reach the job that holds the key: on the
+// first Monday or by a dispatch with dry run off. A dry run holds no key.
+test("monthly release routes every event, ref, day and dry-run value", () => {
   const w = workflow("monthly-release");
-  const release = object(object(w.jobs).release);
-  expect(release.uses).toBe(
-    "Dematom1/argocd-axi/.github/workflows/merge-release.yml@363667756e14f3237fc803387a7c0029c6b5ff39",
-  );
-  expect(object(release.secrets)).toEqual({
-    RELEASE_APP_ID: "${{ secrets.RELEASE_APP_ID }}",
-    RELEASE_APP_PRIVATE_KEY: "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
+  expect(Object.keys(object(w.on))).toEqual(["schedule", "workflow_dispatch"]);
+  const jobs = object(w.jobs),
+    gate = object(jobs.gate),
+    preview = object(jobs.preview),
+    release = object(jobs.release);
+  const script = text(objects(gate.steps)[0]?.run);
+  let cases = 0;
+  for (const event of ["schedule", "workflow_dispatch"])
+    // Expressions ignore case, so Main is the branch that would slip past them.
+    for (const ref of [
+      "refs/heads/main",
+      "refs/heads/Main",
+      "refs/heads/fix",
+      "refs/tags/v1.0.0",
+    ])
+      for (const day of ["01", "07", "08", "31"]) {
+        const run =
+          shell('date() { echo "$DAY"; }\n' + script, {
+            DAY: day,
+            EVENT: event,
+            GITHUB_REF: ref,
+          })
+            .trim()
+            .split("=")[1] ?? "";
+        for (const dry of event === "schedule" ? [null] : [true, false]) {
+          cases++;
+          const values = {
+            "github.event_name": event,
+            "github.ref": ref,
+            "inputs.dry-run": dry,
+            "needs.gate.outputs.run": run,
+          };
+          const main = ref === "refs/heads/main";
+          const inCalendar = event !== "schedule" || day <= "07";
+          expect(
+            [
+              expression(text(preview.if), values),
+              expression(text(release.if), values),
+            ],
+            `${event} ${ref} day ${day} dry-run ${dry}`,
+          ).toEqual([main && dry === true, main && inCalendar && dry !== true]);
+        }
+      }
+  expect(cases).toBe(48);
+
+  expect(preview.environment).toBeUndefined();
+  expect(release.environment).toBe("trusted-main-automation");
+  for (const job of [preview, release]) {
+    expect(job.needs).toBe("gate");
+    expect(job.concurrency).toEqual({
+      group: "merge-release-${{ github.repository }}",
+      "cancel-in-progress": false,
+    });
+  }
+  const merge = (job: Record<string, unknown>) =>
+    objects(job.steps).find((step) => step.uses === MERGE_ACTION)?.with;
+  expect(merge(preview)).toEqual({
+    "dry-run": "true",
+    "release-author": "${{ vars.RELEASE_APP_BOT_LOGIN }}",
   });
-  expect(object(release.with)["dry-run"]).toBe(
-    "${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}",
-  );
+  expect(merge(release)).toEqual({
+    "dry-run": "false",
+    "release-author": "${{ steps.app.outputs.app-slug }}[bot]",
+    "release-token": "${{ steps.app.outputs.token }}",
+  });
+  // The mint names the repository this step derives.
+  const repository = objects(release.steps)[0];
+  expect(repository?.id).toBe("repository");
+  expect(
+    shell(text(repository?.run), { GITHUB_REPOSITORY: "Dematom1/k8s-axi" }),
+  ).toBe("name=k8s-axi\n");
 });
 test("release-please and CI also run on a weekly schedule", () => {
   for (const name of ["release-please", "ci"])
@@ -93,6 +288,7 @@ test("release-please and CI also run on a weekly schedule", () => {
     object(workflow("release-please").jobs)["release-please"],
   );
   expect(release.if).toBe("${{ github.event_name != 'workflow_dispatch' }}");
+  expect(release.environment).toBe("trusted-main-automation");
 });
 test("CI exercises supported hosts, runtimes, kubectl versions, and packed CLI", () => {
   const jobs = object(object(workflow("ci")).jobs);
