@@ -372,6 +372,80 @@ test("statefulset view surfaces crash-looping pods owned by it only", () => {
   }
 });
 
+// Source: the live lab read crashLooping 0 for a pod it caught mid-restart.
+// These are the states Kubernetes reported for one container that exits with 3
+// at once, in the order it reported them.
+const crashLoopReadings = [
+  {
+    ready: true,
+    restartCount: 2,
+    state: { running: { startedAt: "2026-12-30T08:36:08Z" } },
+    lastState: {
+      terminated: {
+        exitCode: 3,
+        reason: "Error",
+        startedAt: "2026-12-30T08:35:54Z",
+        finishedAt: "2026-12-30T08:35:54Z",
+      },
+    },
+  },
+  {
+    ready: false,
+    restartCount: 2,
+    state: {
+      terminated: {
+        exitCode: 3,
+        reason: "Error",
+        startedAt: "2026-12-30T08:36:08Z",
+        finishedAt: "2026-12-30T08:36:08Z",
+      },
+    },
+    lastState: {
+      terminated: {
+        exitCode: 3,
+        reason: "Error",
+        startedAt: "2026-12-30T08:35:54Z",
+        finishedAt: "2026-12-30T08:35:54Z",
+      },
+    },
+  },
+  {
+    ready: false,
+    restartCount: 2,
+    state: { waiting: { reason: "CrashLoopBackOff" } },
+    lastState: {
+      terminated: {
+        exitCode: 3,
+        reason: "Error",
+        startedAt: "2026-12-30T08:36:08Z",
+        finishedAt: "2026-12-30T08:36:08Z",
+      },
+    },
+  },
+];
+test("a crash loop counts whichever state between restarts is read", () => {
+  const now = Date.parse("2026-12-30T08:36:09Z");
+  for (const reading of crashLoopReadings)
+    for (const ready of [true, false])
+      for (const restartCount of [2, 3, 4, 5, 6])
+        for (const field of ["containerStatuses", "initContainerStatuses"]) {
+          // Kubernetes reports only a running container as ready.
+          if (ready && !reading.state.running) continue;
+          const status = { ...reading, ready, restartCount };
+          expect(
+            isCrashLooping({ status: { [field]: [status] } }, now),
+            `${field} ${JSON.stringify(status)}`,
+          ).toBe(true);
+        }
+});
+
+test("a restarted container stops counting 10 minutes after its last crash", () => {
+  const pod = { status: { containerStatuses: [crashLoopReadings[0]] } };
+  const crashed = Date.parse("2026-12-30T08:35:54Z");
+  expect(isCrashLooping(pod, crashed + 600_000)).toBe(true);
+  expect(isCrashLooping(pod, crashed + 601_000)).toBe(false);
+});
+
 test("a crash loop caught between restarts still counts", () => {
   const pod = {
     status: {

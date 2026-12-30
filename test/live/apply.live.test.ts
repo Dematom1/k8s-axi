@@ -165,7 +165,8 @@ live(
       const invalidResult = run([invalid], 1);
       expect(invalidResult.data.code).toBe("INVALID_MANIFEST");
       expect(invalidResult.stdout).toContain("spec.replicas");
-      expect(invalidResult.stdout).not.toContain("-1");
+      // The context name holds a random hex, so it can contain "-1" itself.
+      expect(invalidResult.stdout.replaceAll(context, "")).not.toContain("-1");
       expect(
         run([manifest], 2, context, "apply", ["--execute"]).stdout,
       ).toContain("--execute is not available for apply");
