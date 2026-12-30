@@ -1,6 +1,6 @@
 import { object, objects, text, number, type Obj } from "../kubectl.js";
 import { age } from "./time.js";
-import { podRow } from "./pods.js";
+import { endedRecently, podRow } from "./pods.js";
 import { conditionRows } from "./nodes.js";
 import type { Row, ListSpec } from "../render.js";
 export type WorkloadNoun =
@@ -324,25 +324,28 @@ export function cronJobRows(
     return workloadRow(raw, "cronjobs", all, now, newest);
   });
 }
-// A crash loop alternates between waiting in CrashLoopBackOff and a terminated
-// "Error" state, so a single read can catch either: count both. Only a current
-// nonzero termination counts for the second: lastState stays set for hours
-// after a container recovers, so it cannot tell a loop from a readiness failure.
-export function isCrashLooping(pod: Obj): boolean {
+// A crash loop cycles through waiting in CrashLoopBackOff, running (and ready,
+// without a readiness probe) and terminated, so a single read can catch any of
+// them: count all three. lastState stays set for hours after a container
+// recovers, so a running one counts only while its last crash is recent.
+export function isCrashLooping(pod: Obj, now = Date.now()): boolean {
   const status = object(pod.status);
   if (status.phase === "Succeeded") return false;
   return [
     ...objects(status.initContainerStatuses),
     ...objects(status.containerStatuses),
   ].some((c) => {
-    const current = object(object(c.state).terminated);
-    if (Object.keys(current).length > 0 && number(current.exitCode) === 0)
-      return false;
+    const state = object(c.state),
+      current = object(state.terminated),
+      last = object(object(c.lastState).terminated);
+    if (object(state.waiting).reason === "CrashLoopBackOff") return true;
+    if (number(c.restartCount) < 2) return false;
+    if (Object.keys(current).length > 0)
+      return c.ready !== true && number(current.exitCode) !== 0;
     return (
-      object(object(c.state).waiting).reason === "CrashLoopBackOff" ||
-      (c.ready !== true &&
-        number(c.restartCount) >= 2 &&
-        Object.keys(current).length > 0)
+      Object.keys(object(state.running)).length > 0 &&
+      number(last.exitCode) !== 0 &&
+      endedRecently(last, now)
     );
   });
 }
@@ -357,7 +360,7 @@ export function podSummary(
   const shown = full ? rows : rows.slice(0, POD_LIMIT);
   return {
     pods: `${rows.filter((r) => r.problem).length} problem of ${rows.length}`,
-    crashLooping: pods.filter(isCrashLooping).length,
+    crashLooping: pods.filter((pod) => isCrashLooping(pod, now)).length,
     podList: shown.map((r) => ({
       pod: r.cells.pod,
       ready: r.cells.ready,

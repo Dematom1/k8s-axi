@@ -24,6 +24,12 @@ export const podSpec: ListSpec = {
     "labels",
   ],
 };
+// Kubernetes resets a container's restart back-off after 10 minutes of running,
+// so an earlier end within that time may still belong to a crash loop.
+export function endedRecently(terminated: Obj, now = Date.now()): boolean {
+  const finishedAt = text(terminated.finishedAt);
+  return finishedAt !== "" && elapsed(finishedAt, now) <= 10 * 60;
+}
 export function classifyPod(pod: Obj, now = Date.now()): PodHealth {
   const meta = object(pod.metadata),
     spec = object(pod.spec),
@@ -55,13 +61,10 @@ export function classifyPod(pod: Obj, now = Date.now()): PodHealth {
         c.ready === true &&
         (Object.keys(object(object(c.state).running)).length > 0 ||
           (Object.keys(current).length > 0 && number(current.exitCode) === 0));
-      const finishedAt = text(last.finishedAt);
-      const recentLast =
-        finishedAt !== "" && elapsed(finishedAt, now) <= 10 * 60;
       return [
         { state: current, recovered: false },
         {
-          state: recoveredReady && !recentLast ? {} : last,
+          state: recoveredReady && !endedRecently(last, now) ? {} : last,
           recovered: recoveredReady,
         },
       ];

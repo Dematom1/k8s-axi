@@ -304,6 +304,10 @@ spec:
         - name: app
           image: busybox:1.36
           command: ["sh", "-c", "exit 3"]
+          # Without a probe each restart is ready for a moment, and the set
+          # then reads Ready (1/1). agent-crash keeps that moment covered.
+          readinessProbe:
+            exec: { command: ["false"] }
 ---
 apiVersion: apps/v1
 kind: DaemonSet
