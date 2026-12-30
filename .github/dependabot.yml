@@ -20,6 +20,11 @@ updates:
       # would change every tool's output encoding. Minor and patch still flow.
       - dependency-name: "@toon-format/toon"
         update-types: ["version-update:semver-major"]
+      # @types/node follows the newest Node. This package supports Node 22.12
+      # and newer, so a major would type Node 26 APIs the oldest supported
+      # runtime lacks. Minor and patch still flow within 22.x.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
